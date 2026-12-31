@@ -40,11 +40,18 @@ RAM-only boots with `fastboot boot` (nothing is written to storage). Boot args:
   at 192.168.7.2/24, live kernel console over UDP to 192.168.7.1:5140, raw console shell on TCP
   192.168.7.2:2323. Host helper: workspace `workbench/usbdebug.sh`. This is an ADB-like console
   channel, not the Android ADB protocol.
+- Live device package (2026-12-31): active panel `p19a_38_0e_0a_mp` (1080x2396@120), FocalTech
+  FT3683G touch on SPI SE2 (identified; driver not yet adapted), Adreno 610 v2, 4 GB RAM.
+- `cpufreq-epss` and `buttons-pmic` work with `cpufreq=1 buttons=1` (group 0 row 4 -> 6 at
+  1900 MHz, loop 34 -> 49; PMIC arbiter 0x50010000 reads the PM6125 keys).
+- DCS backlight works with `backlight=1` (DSI 0x5e94000 version 2.4, on, video) and `backlight=2`
+  (brightness sent, restored to 265 at run end). SM6225 has no MDSS GDSC; `backlight.c` skips that
+  check when `dispcc-mdss-gdscr` is 0.
 
-Not done yet: real ADB protocol / `adbd`, native display and backlight, touch, buttons,
-thermal/cpufreq, storage, GPU (Adreno 610 v2, pre-GMU), radio (WCN3950), audio, camera, sensors,
-modem, and user-space LSE/LDAPR emulation for later Darwin binaries. The full gap register is in
-the workspace `docs/PORTING_STATUS.md`.
+Not done yet: real ADB protocol / `adbd`, touch driver, thermal limits, holding all 4 A73 cores,
+storage, GPU (Adreno 610 v2, pre-GMU), radio (WCN3950), audio, camera, sensors, modem, and
+user-space LSE/LDAPR emulation for later Darwin binaries. The full gap register is in the
+workspace `docs/PORTING_STATUS.md`.
 
 ## What is in branch `zephyr`
 
@@ -56,6 +63,7 @@ the workspace `docs/PORTING_STATUS.md`.
 | GICv3 timer | `arch/arm64/kernel/gic_v3_irq.c`, `kernel/patches/0002-platform-arm64.patch`, `kernel/patches/0004-mach.patch` | `GICD_CTLR` bits 0+1+4 for the non-secure view; virtual timer INTID from `/arm-io/gic` |
 | USB OTG host | `drivers/board/usb_host_zephyr.c`, `drivers/board/usb_lp_*.c/h` (14 files), `drivers/board/drivers.c` | DWC3 host mode, NU6601 boost/TCPC, libpayload xHCI/USB stack (BSD-3), HID boot keyboard/mouse to `cons_cinput()`, boot arg `otg=` |
 | USB device mode | `drivers/board/usb_device_zephyr.c`, `drivers/board/drivers.c`, `drivers/board/usb_host_zephyr.c`, `kernel/patches/0001-build.patch`, `arch/arm64/kernel/loader_return.c` | DWC3 CDC-ECM gadget (adapted from `ios-sapphire`'s `sweet_usb.c` patches), `ue0` 192.168.7.2/24, UDP console log on 5140, raw TCP console shell on 2323, boot arg `usb=`; host conflict skips both USB modes; not the ADB protocol |
+| DCS backlight (no GDSC) | `drivers/board/backlight.c` | Skip the MDSS GDSC power-on check when `dispcc-mdss-gdscr` is 0 (SM6225/khaje has no MDSS GDSC); test boot `backlight=1/2` reached DSI and sent brightness |
 
 ## USB debugging (test boot)
 

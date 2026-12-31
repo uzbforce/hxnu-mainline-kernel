@@ -276,8 +276,12 @@ dsi_reachable(bool may_enable)
 			return false;
 		}
 	}
-	/* (read through the clock just made sure of: the display clock controller's registers need it) */
-	if (!(rd(dispcc + profile.dispcc_core_gdscr) & GDSC_POWER_ON)) {
+	/*
+	 * (read through the clock just made sure of: the display clock controller's registers need it)
+	 * Some SoCs have no MDSS power switch in their display clock controller (SM6225/khaje): their
+	 * SoC file gives 0 here and only the two bus clocks are checked.
+	 */
+	if (profile.dispcc_core_gdscr != 0 && !(rd(dispcc + profile.dispcc_core_gdscr) & GDSC_POWER_ON)) {
 		if (!(found & CBCR_ENABLE)) {
 			wr(gcc + profile.gcc_disp_ahb_cbcr, found);
 		}
