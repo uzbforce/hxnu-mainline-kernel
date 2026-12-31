@@ -1,4 +1,104 @@
-# HakiOS kernel
+# HakiOS kernel — `zephyr` fork (Redmi Note 17 4G)
+
+> **Made with AI.** This project is built with AI coding agents, with human direction and testing
+> on the phone. AI writes most of the code, documentation and commits. A person reviews the work
+> and runs the phone tests. Do not trust a claim until a build, a test or a phone log shows it.
+
+This is a fork of [`oosexgang/hxnu-mainline-kernel`](https://github.com/oosexgang/hxnu-mainline-kernel)
+for the **Xiaomi Redmi Note 17 4G (`zephyr` / `p19a`)** port of HakiOS: XNU 12377.121.6 + Darwin
+user space on SoC **SM6225 "khaje"**, Adreno 610 v2, WCN3950. The port work is on branch
+**`zephyr`** (the default branch of this fork), based on upstream `common` at `af2c2899`.
+
+## What this fork is
+
+- **Branch `zephyr`** is the port: loader and kernel changes, OpenCore/OpenDuet boot flow, USB
+  host driver. It is based on the older upstream layout (`arch/arm64/boot/`, `tools/`,
+  `kernel/overlay`, `kernel/patches`).
+- Upstream later rewrote `common` (`hxnu-12377.121.6`, new layout) with **no merge base** with
+  `zephyr`. Do not merge upstream `common` into `zephyr`; porting the work to the new layout is a
+  later, separate project. `common` in this fork is only a mirror of upstream.
+- **Related repositories:**
+  - Device package: [`uzbforce/hakios-device-zephyr`](https://github.com/uzbforce/hakios-device-zephyr)
+  - Workspace (status, plan, hardware inventory, test matrix, capture tools):
+    [`uzbforce/hakios-zephyr`](https://github.com/uzbforce/hakios-zephyr)
+
+## What works on the phone (2026-12-31)
+
+RAM-only boots with `fastboot boot` (nothing is written to storage). Boot args:
+`-v cpus=1 console_screen=1 console_scale=2 launchd_unsecure_cache=1 thermal=0 bootcpu=4 otg=3`.
+
+- The loader starts the kernel on the first Cortex-A73 (core 4, MPIDR `0x100`) with 16K pages.
+  The loader and kernel run on different cores; cache coherency is handled explicitly.
+- The kernel reaches XNU, loads `/sbin/launchd`, shows the OpenCore boot menu, runs `startup.sh`
+  and reaches the console shell prompt `#`.
+- GICv3 timer works: virtual timer INTID 19 from the loader's `virtual-timer-intid` property.
+- Loader log goes to the last 8 MB of `rawdump` and to ramoops; auto-return to Android saves the
+  full kernel log. Reboot from the shell: `sysctl kern.hakios.restart_phone=1`.
+- USB OTG host works (`otg=3`): boot-protocol USB keyboard types at the console shell, USB
+  mouse works. SC6601/NU6601 boost and TCPC come up, VBUS ~5006 mV.
+
+Not done yet: DWC3 device mode + ADB-like USB debugging under XNU (next), native display and
+backlight, touch, buttons, thermal/cpufreq, storage, GPU (Adreno 610 v2, pre-GMU), radio
+(WCN3950), audio, camera, sensors, modem, and user-space LSE/LDAPR emulation for later Darwin
+binaries. The full gap register is in the workspace `docs/PORTING_STATUS.md`.
+
+## What is in branch `zephyr`
+
+| Area | Files | What changed |
+| --- | --- | --- |
+| Loader core layout | `arch/arm64/boot/src/{run.c,platform.h}`, `arch/arm64/boot/dts/_template/`, `tools/{boards.py,devicetree.py}`, `workbench/boards_test.py` | optional `cores-per-cluster = <N>`; khaje MPIDR numbering; `small-cores` by core index; `virtual-timer-intid` property |
+| Loader logs and return | `arch/arm64/boot/src/{conventions.h,logstore.c,othercore.c,othercore_start.c,return.c}`, `arch/arm64/kernel/loader_return.c` | log offset in `rawdump`, ramoops pstore output, cache clean/invalidate between cores, PAN/UAO guards for ARMv8.0, `restart_phone` sysctl |
+| ARMv8.0 kernel | `arch/arm64/include/pexpert/BCM2837.h`, `kernel/patches/0001-build.patch` | `HAKIOS_ARM_V80` gates `__ARM_AMP__` and `__ARM_PAN_AVAILABLE__`; no `+pan` flag; build with `XNU_CPU_FLAGS="-march=armv8-a -mtune=cortex-a73 -DHAKIOS_ARM_V80=1"` |
+| GICv3 timer | `arch/arm64/kernel/gic_v3_irq.c`, `kernel/patches/0002-platform-arm64.patch`, `kernel/patches/0004-mach.patch` | `GICD_CTLR` bits 0+1+4 for the non-secure view; virtual timer INTID from `/arm-io/gic` |
+| USB OTG host | `drivers/board/usb_host_zephyr.c`, `drivers/board/usb_lp_*.c/h` (14 files), `drivers/board/drivers.c` | DWC3 host mode, NU6601 boost/TCPC, libpayload xHCI/USB stack (BSD-3), HID boot keyboard/mouse to `cons_cinput()`, boot arg `otg=` |
+
+## Build and test
+
+Host checks (no phone, no Darwin toolchain except the kernel build):
+
+```sh
+make boards-check kconfig-check      # board files and generated tables
+make loader                          # arch/arm64/boot/loader.efi
+python3 workbench/boards_test.py     # loader/board/core layout tests
+workbench/porting_test.sh            # porting guide walk-through
+workbench/loader_boot_test.sh arch/arm64/boot/loader.efi   # loader under UEFI in QEMU
+tools/check-publishable.sh           # no Apple/vendor/built files
+kernel/verify.sh                     # patches and overlay export back unchanged
+```
+
+Kernel build (needs theos cctools, iPhoneOS 16.5 SDK and an assembled XNU tree; see
+[Documentation/building.md](Documentation/building.md) and the workspace `workbench/env.sh`):
+
+```sh
+XNU_CPU_FLAGS="-march=armv8-a -mtune=cortex-a73 -DHAKIOS_ARM_V80=1" kernel/build.sh -j8
+```
+
+At this base, `make check` as a whole fails on upstream drift (`lint` pins files removed
+upstream, `docs-check`, and a few stale tests). The checks above are the ones that pass and
+matter for the `zephyr` branch; see `AGENTS.md` for the full list.
+
+## Contributing
+
+1. Fork this repository and create a branch from `zephyr`.
+2. Make the smallest change, then run the checks above.
+3. Commit (one topic; AI-written commits end with the AI co-author footer) and open a pull
+   request to `uzbforce/hxnu-mainline-kernel`, base branch **`zephyr`**.
+
+If your account owns the repository (has push access), commit and push directly to `zephyr`.
+See `CONTRIBUTING.md` and `AGENTS.md` for the rules, including what must never be committed
+(no Apple files, vendor firmware, device-tree dumps, serials or logs). AI help is welcome;
+say in the PR what AI wrote and how you checked it.
+
+## Licence
+
+Our work is MIT (`LICENSES/preferred/MIT`); what extends Apple's kernel and what came from
+HakiOS is APSL-2.0 (`LICENSES/other/APSL-2.0`); the ported libpayload USB files keep their
+BSD-3 licence. The full list is in [NOTICE.md](NOTICE.md). The text below is the upstream
+README for the base.
+
+---
+
+# HakiOS kernel (upstream base)
 
 Apple's XNU kernel (`xnu-12377.121.6`, Darwin 26 and 27) made to boot on Qualcomm phones and in QEMU.
 On top of Apple's release there is a loader, drivers, and replacements for Apple's closed parts.

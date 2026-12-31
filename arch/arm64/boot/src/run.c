@@ -26,6 +26,143 @@ entropy(uint8_t *out, unsigned length)
 }
 
 /*
+ * Copy bytes to a physical address with the MMU and caches off, then put the UEFI environment back as it was. For
+ * memory that the firmware does not map: the phone's ramoops reserved memory (the kernel's pstore) is not in the
+ * UEFI memory map, so a store to it with the firmware's mapping on is a translation fault (seen on the phone: FAR
+ * 0x4800000c, ESR 0x96000046). The source must be written back to RAM first (clean_dcache). A UEFI image runs at
+ * its physical address, so the code and the stack are still there with the MMU off, and the stack is not touched
+ * while they are off. Byte accesses only: with the MMU off, memory is Device, and a wide store could be unaligned.
+ */
+void copy_phys_off(uint64_t dst, const void *src, uint64_t len);
+__asm__ (
+	".text\n"
+	".balign 64\n"
+	".globl copy_phys_off\n"
+	"copy_phys_off:\n"
+	"  sub sp, sp, #64\n"
+	"  stp x19, x20, [sp, #0]\n"
+	"  stp x21, x22, [sp, #16]\n"
+	"  stp x23, x24, [sp, #32]\n"
+	"  stp x25, x30, [sp, #48]\n"
+	"  mov x19, x0\n"
+	"  mov x20, x1\n"
+	"  mov x21, x2\n"
+	"  mrs x22, daif\n"
+	"  msr daifset, #0xf\n"
+	"  mrs x23, sctlr_el1\n"
+	"  bic x24, x23, #0x1\n"        /* M: the MMU off */
+	"  bic x24, x24, #0x4\n"        /* C: the data cache off */
+	"  bic x24, x24, #0x1000\n"     /* I: the instruction cache off */
+	"  msr sctlr_el1, x24\n"
+	"  isb\n"
+	"  ic iallu\n"
+	"  dsb sy\n"
+	"  isb\n"
+	"  cbz x21, 2f\n"
+	"1:\n"
+	"  ldrb w24, [x20], #1\n"
+	"  strb w24, [x19], #1\n"
+	"  subs x21, x21, #1\n"
+	"  b.ne 1b\n"
+	"2:\n"
+	"  dsb sy\n"
+	"  msr sctlr_el1, x23\n"
+	"  isb\n"
+	"  ic iallu\n"
+	"  dsb sy\n"
+	"  isb\n"
+	"  msr daif, x22\n"
+	"  ldp x19, x20, [sp, #0]\n"
+	"  ldp x21, x22, [sp, #16]\n"
+	"  ldp x23, x24, [sp, #32]\n"
+	"  ldp x25, x30, [sp, #48]\n"
+	"  add sp, sp, #64\n"
+	"  ret\n"
+	);
+
+/*
+ * No logdump partition: keep the combined log in the phone's ramoops reserved memory (the kernel's pstore), in the
+ * layout Linux's ramoops driver reads back (fs/pstore/ram.c): dump zones first, record-size bytes each, then the
+ * console zone and the pmsg zone (left over, the ftrace zone). A dump zone is a persistent_ram_buffer: the signature
+ * 0x43474244 "DBGC", start 0, size, then a "====SECONDS.MICROSECONDS-D\n" line and the text. With two zones the
+ * first holds the start of the log and the second its end. The console zone holds raw text. Android shows them after
+ * the reset as /sys/fs/pstore/dmesg-ramoops-0, -1 and console-ramoops-0.
+ */
+static void
+ramoops_header(uint8_t *h, uint32_t size)
+{
+	h[0] = 0x44; h[1] = 0x42; h[2] = 0x47; h[3] = 0x43;     /* 0x43474244: "DBGC" in memory */
+	h[4] = h[5] = h[6] = h[7] = 0;                           /* start: the data begins at the zone's first byte */
+	h[8] = (uint8_t)size; h[9] = (uint8_t)(size >> 8);
+	h[10] = (uint8_t)(size >> 16); h[11] = (uint8_t)(size >> 24);
+}
+
+static void
+write_logs_ramoops(void)
+{
+	static const char hdr[] = "====0.000000-D\n";       /* (the loader has no clock: the time is nought) */
+	static uint8_t zone[12 + sizeof(hdr) - 1], head[12];
+	const struct platform *plat = PLAT;
+	uint64_t total_size, dump_mem, base;
+	uint32_t record, console, pmsg, zones, room, len;
+
+	if (plat == NULL || plat->ramoops == 0)
+		return;
+	record = plat->ramoops_record_size;
+	console = plat->ramoops_console_size;
+	pmsg = plat->ramoops_pmsg_size;
+	total_size = plat->ramoops_size;
+	if (record < 512 || total_size < (uint64_t)record + console + pmsg)
+		return;
+	dump_mem = total_size - console - pmsg;
+	zones = (uint32_t)(dump_mem / record);
+	if (zones == 0 || zones > 16)
+		return;
+	room = record - 12 - (sizeof(hdr) - 1);            /* the buffer's own header and the kmsg line */
+	for (uint32_t z = 0; z < zones; z++) {
+		uint64_t zbase = plat->ramoops + (uint64_t)z * record;
+		const char *text = NULL;
+		uint64_t tlen = 0;
+		uint32_t size;
+
+		if (z == 0) {
+			text = out_buf;
+			tlen = staged_len < room ? staged_len : room;
+		} else if (z == zones - 1 && staged_len > room) {
+			text = out_buf + staged_len - room;
+			tlen = room;
+		}
+		if (text == NULL) {
+			/* an empty zone: its header cleared, so that an older log in it is not read back */
+			memset(head, 0, sizeof(head));
+			clean_dcache((uint64_t)(uintptr_t)head, (uint64_t)(uintptr_t)head + sizeof(head));
+			copy_phys_off(zbase, head, sizeof(head));
+			continue;
+		}
+		size = (uint32_t)(sizeof(hdr) - 1 + tlen);
+		ramoops_header(zone, size);
+		memcpy(zone + 12, hdr, sizeof(hdr) - 1);
+		clean_dcache((uint64_t)(uintptr_t)zone, (uint64_t)(uintptr_t)zone + sizeof(zone));
+		clean_dcache((uint64_t)(uintptr_t)text, (uint64_t)(uintptr_t)text + tlen);
+		copy_phys_off(zbase, zone, sizeof(zone));
+		copy_phys_off(zbase + 12 + sizeof(hdr) - 1, text, tlen);
+		print("log: %d bytes in ramoops at %x (dmesg-ramoops-%d)\n", (uint64_t)size, zbase, (uint64_t)z);
+	}
+	/* the console zone right after the dmesg zones: raw text. The kernel's ramoops driver saves it at probe as
+	 * console-ramoops-0 and empties the buffer for its own printk console. */
+	base = plat->ramoops + (uint64_t)zones * record;
+	if (console >= 512) {
+		len = staged_len < console - 12 ? (uint32_t)staged_len : console - 12;
+		ramoops_header(head, len);
+		clean_dcache((uint64_t)(uintptr_t)head, (uint64_t)(uintptr_t)head + sizeof(head));
+		clean_dcache((uint64_t)(uintptr_t)out_buf, (uint64_t)(uintptr_t)out_buf + len);
+		copy_phys_off(base, head, sizeof(head));
+		copy_phys_off(base + 12, out_buf, len);
+		print("log: %d bytes in ramoops console at %x (console-ramoops-0)\n", (uint64_t)len, base);
+	}
+}
+
+/*
  * Load and run the kernel from the payload. Returns when the kernel comes
  * back (panic, checkpoint, early exception); the combined log is staged and
  * written to the log partition. Returns 0 if the kernel could not be started.
@@ -38,6 +175,28 @@ static int starts_with(const char *s, const char *prefix);
  * started in this session of the loader again: the phone is restarted first (./bench fresh, ./bench reload).
  */
 static int cores_left_on;
+
+/* The MPIDR of a core, by its number (0 .. plat->cores - 1). A platform whose cores are numbered in clusters
+ * (cores_per_cluster = N: N cores in each cluster, the cluster in MPIDR's second affinity field and the core in
+ * its first: SM6225's 0x000-0x003 and 0x100-0x103) says so; the others number them core << core_shift. */
+static uint64_t
+core_mpidr(const struct platform *plat, int core)
+{
+	if (plat->cores_per_cluster > 0) {
+		return (uint64_t)((core / plat->cores_per_cluster) << 8) | (uint64_t)(core % plat->cores_per_cluster);
+	}
+	return (uint64_t)core << plat->core_shift;
+}
+
+/* The number of a core, by its MPIDR: the inverse of core_mpidr. */
+static int
+core_number(const struct platform *plat, uint64_t mpidr)
+{
+	if (plat->cores_per_cluster > 0) {
+		return (int)(((mpidr >> 8) & 0xff) * (uint64_t)plat->cores_per_cluster + (mpidr & 0xff));
+	}
+	return (int)(mpidr >> plat->core_shift);
+}
 
 /*
  * The payload's boot logo ("bootlogo": HakiOS OpenCore's Kernel > BootLogo, made by its OcBootLogoLib):
@@ -213,7 +372,7 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 	hc_requested = 0;
 	for (const char *c = pi.cmdline; *c; c++) {
 		if (starts_with(c, "bootcpu=") && (c == pi.cmdline || c[-1] == ' ') && c[8] >= '0' && c[8] <= '7') {
-			kernel_mpidr = (uint64_t)(c[8] - '0') << PLAT->core_shift;
+			kernel_mpidr = core_mpidr(PLAT, c[8] - '0');
 		}
 		more_cores |= (starts_with(c, "cpus=") || starts_with(c, "cpumask=")) && (c == pi.cmdline || c[-1] == ' ');
 		battery_requested |= starts_with(c, "battery=1") && (c == pi.cmdline || c[-1] == ' ') &&
@@ -653,13 +812,13 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 	 * this loader stays on while it watches is not the kernel's, nor any the firmware runs.
 	 */
 	uint64_t cpu_mpidr[8] = { kernel_mpidr };
-	int cpu_count = 1, boot_core = (int)(kernel_mpidr >> plat->core_shift);
+	int cpu_count = 1, boot_core = core_number(plat, kernel_mpidr);
 
 	if (more_cores) {
 		for (int distance = 1; distance < plat->cores; distance++) {
 			for (int side = 0; side < 2; side++) {
 				int core = side == 0 ? boot_core + distance : boot_core - distance;
-				uint64_t mpidr = (uint64_t)core << plat->core_shift;
+				uint64_t mpidr = core_mpidr(plat, core);
 				int64_t state;
 
 				if (core < 0 || core >= plat->cores || mpidr == this_mpidr) {
@@ -697,7 +856,7 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 		dt_prop_u64(&w, "peripheral-frequency", 24000000ULL);
 		/* the kernel's Edge scheduler places threads by the cluster type: E for the slower cores, P for the rest
 		 * (XNU's ml_parse_cpu_topology reads it as a number, 'E' or 'P') */
-		if (plat->small_cores & (1u << ((cpu_mpidr[i] >> plat->core_shift) & 31))) {
+		if (plat->small_cores & (1u << (core_number(plat, cpu_mpidr[i]) & 31))) {
 			dt_prop_u32(&w, "small-core", 1);
 			dt_prop_u32(&w, "cluster-type", 'E');
 		} else {
@@ -731,6 +890,9 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 	if (plat->gic_redist_stride != 0) {
 		dt_prop_u64(&w, "redistributor-stride", plat->gic_redist_stride);
 	}
+	if (plat->gic_vtimer_intid != 0) {
+		dt_prop_u32(&w, "virtual-timer-intid", plat->gic_vtimer_intid);
+	}
 	dt_end(&w);
 	if (plat->uart != 0) {
 		dt_begin(&w, "uart0");
@@ -762,6 +924,8 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 	}
 	print("jumping to %x\n", entry_va + slide);
 	flush_log();
+	/* The kernel draws the console itself from here on: the loader's notes (progress, log writes) go to the log only. */
+	screen_quiet = 1;
 	/* From here on the kernel feeds the watchdog (boot-arg hv_wdt_pet, see loader_return.c in XNU). */
 	wdt_set_ms(60000);
 

@@ -87,9 +87,11 @@ CPUFREQ_EXTENT = {'epss': 0x324, 'osm': 0x924}
 SOC_SCHEMA = {
     '': {'name': (str, True), 'description': (str, True)},
     'platform': {'io_base': (U64, False), 'io_size': (U64, False), 'gic_dist': (U64, True), 'gic_redist': (U64, True),
-                 'gic_redist_size': (U64, False), 'gic_redist_stride': (U64, False), 'uart': (U64, False),
+                 'gic_redist_size': (U64, False), 'gic_redist_stride': (U64, False), 'gic_vtimer_intid': (int, False),
+                 'uart': (U64, False),
                  'ufs': (U64, False),
-                 'cores': (int, True), 'core_shift': (int, True), 'small_cores': (int, False),
+                 'cores': (int, True), 'core_shift': (int, True), 'cores_per_cluster': (int, False),
+                 'small_cores': (int, False),
                  'psci': (('smc', 'hvc'), True), 'timeout_scale': (int, False)},
     'clocks': {'gcc': (int, True), 'gcc_disp_ahb_cbcr': (int, False), 'dispcc': (int, False),
                'dispcc_mdss_gdscr': (int, False), 'dispcc_mdss_ahb_cbcr': (int, False),
@@ -176,7 +178,8 @@ BOARD_SCHEMA = {
              'dsp_memory_size': (int, False), 'pins': ([int], False), 'supplies': ([str], False)},
     'storage': {'type_guid': (str, True), 'unique_guid': (str, True), 'first_lba': (U64, True), 'last_lba': (U64, True),
                 'write_first': (U64, True)},
-    'loader': {'fb_base': (U64, False), 'log_other_cpu': (bool, False), 'uefi_charger': (bool, False)},
+    'loader': {'fb_base': (U64, False), 'log_other_cpu': (bool, False), 'uefi_charger': (bool, False),
+               'ramoops': ([int], False)},
     'uefi': {'fd_base': (U64, True), 'fd_size': (int, True), 'header_version': (int, False)},
     'boot': {'fastboot_product': (str, True), 'cpus': (int, True), 'bootargs': ([str], True)},
 }
@@ -887,6 +890,9 @@ def load(problems=None):
         if isinstance(cores, int) and not 1 <= cores <= 8:
             # (the loader keeps a table of eight cores' MPIDRs, arch/arm64/boot/src/run.c, and HAKIOS's boards have eight)
             problems.add(rel, f'soc.dtsi [platform]: cores is {cores}: one to eight')
+        cpc = soc.get('platform', {}).get('cores_per_cluster')
+        if isinstance(cpc, int) and isinstance(cores, int) and (cpc < 1 or cpc > cores or cores % cpc):
+            problems.add(rel, f'soc.dtsi [platform]: cores_per_cluster is {cpc}: one to cores, dividing them')
         groups = soc.get('cpufreq', {}).get('domain_cores', [])
         if groups and (not 1 <= len(groups) <= 4 or any(not 1 <= n <= 255 for n in groups)):
             problems.add(rel, 'soc.dtsi [cpufreq]: domain_cores is one to four groups of at least one core')
@@ -950,6 +956,16 @@ def between(boards, problems):
         base = data.get('loader', {}).get('fb_base')
         if base is not None and seen.setdefault(base, name) != name:
             problems.add(f'{shown(DEVICES / name / "board.dts")} [loader]', f'fb_base {base:#x} is also that of {seen[base]}')
+        r = data.get('loader', {}).get('ramoops')
+        if r is not None:
+            rel = f'{shown(DEVICES / name / "board.dts")} [loader]'
+            if len(r) != 5:
+                problems.add(rel, f'ramoops is {len(r)} numbers: base, size, record-size, console-size, pmsg-size')
+            elif r[2] < 512:
+                problems.add(rel, f'ramoops: record-size {r[2]:#x} is under 512 bytes')
+            elif r[1] < r[2] + r[3] + r[4]:
+                problems.add(rel, f'ramoops: size {r[1]:#x} does not hold the record ({r[2]:#x}), console ({r[3]:#x}) '
+                                  f'and pmsg ({r[4]:#x}) zones')
 
 
 GUID = re.compile(r'[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}')
@@ -1270,16 +1286,23 @@ def platforms_text(socs, boards):
         fields = [f'.name = {c_string(name)}',
                   f'.io_base = {platform["io_base"]:#010x}', f'.io_size = {platform["io_size"]:#010x}',
                   f'.gic_dist = {platform["gic_dist"]:#010x}', f'.gic_redist = {platform["gic_redist"]:#010x}']
-        for key in ('gic_redist_size', 'gic_redist_stride', 'uart', 'ufs'):
+        for key in ('gic_redist_size', 'gic_redist_stride', 'gic_vtimer_intid', 'uart', 'ufs'):
             if key in platform:
                 fields.append(f'.{key} = {platform[key]:#010x}')
         fields += [f'.psci_hvc = {int(platform["psci"] == "hvc")}',
                    f'.log_other_cpu = {int(loader.get("log_other_cpu", False))}',
                    f'.uefi_charger = {int(loader.get("uefi_charger", False))}',
-                   f'.cores = {platform["cores"]}', f'.core_shift = {platform["core_shift"]}',
-                   f'.timeout_scale = {platform.get("timeout_scale", 0)}',
+                   f'.cores = {platform["cores"]}', f'.core_shift = {platform["core_shift"]}']
+        if platform.get('cores_per_cluster'):
+            fields.append(f'.cores_per_cluster = {platform["cores_per_cluster"]}')
+        fields += [f'.timeout_scale = {platform.get("timeout_scale", 0)}',
                    f'.small_cores = {platform.get("small_cores", 0):#x}',
                    f'.fb_base = {loader.get("fb_base", 0):#010x}']
+        ramoops = loader.get('ramoops')
+        if ramoops and len(ramoops) == 5:
+            fields.append(f'.ramoops = {ramoops[0]:#010x}ULL, .ramoops_size = {ramoops[1]:#x},\n'
+                          f'\t\t.ramoops_record_size = {ramoops[2]:#x}, .ramoops_console_size = {ramoops[3]:#x}, '
+                          f'.ramoops_pmsg_size = {ramoops[4]:#x}')
         own = board.get('storage')
         if own:
             fields.append(f'.own = {{ .type = {c_guid(own["type_guid"])}, .unique = {c_guid(own["unique_guid"])},\n'
@@ -1393,7 +1416,7 @@ def show_text(data, depth=0):
     return '\n'.join(line for line in out if line) + '\n'
 
 
-COUNTS = ('cores', 'core_shift', 'ee', 'bus', 'timeout_scale', 'domain_cores')     # numbers a person counts in
+COUNTS = ('cores', 'core_shift', 'cores_per_cluster', 'ee', 'bus', 'timeout_scale', 'domain_cores')  # numbers a person counts in
 
 
 def soc_number(key, value):

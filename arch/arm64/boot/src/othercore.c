@@ -207,8 +207,16 @@ __asm__ (
         ".globl other_cpu_return_stub\n"
         "other_cpu_return_stub:\n"              /* x0..x7 as for loader_return_stub */
         "  msr daifset, #0xf\n"
+        "  mrs x9, id_aa64mmfr1_el1\n"
+        "  ubfx x9, x9, #20, #4\n"               /* PAN: ARMv8.1 only */
+        "  cbz x9, 1f\n"
         "  .inst 0xd500409f\n"                  /* msr PAN, #0 */
+        "1:\n"
+        "  mrs x9, id_aa64mmfr2_el1\n"
+        "  ubfx x9, x9, #4, #4\n"                /* UAO: ARMv8.2 only */
+        "  cbz x9, 2f\n"
         "  .inst 0xd500407f\n"                  /* msr UAO, #0 */
+        "2:\n"
         "  mrs x9, sctlr_el1\n"
         "  bic x9, x9, #0x1\n"
         "  bic x9, x9, #0x4\n"
@@ -340,7 +348,7 @@ static uint64_t sound_len;
 #define OTHER_CPU_HUNG          1001    /* ... the kernel stopped giving signs of life */
 #define START_SECONDS           5
 #define SILENCE_SECONDS         50
-#define NOTE_SECONDS            24      /* how long the kernel's progress is written down as it happens */
+#define NOTE_SECONDS            120     /* how long the kernel's progress is written down as it happens */
 #define OVERDUE_SECONDS         180     /* past its time, for its way out: then a kernel that still beats is taken for hung */
 
 static void wdt_pet(void);
@@ -407,14 +415,24 @@ log_of_hung_kernel(const struct kernel_live *live, uint64_t slide)
 		print("the kernel's log is described as %x + %x bytes: not believed, not handed over\n", live->log_head, live->log_ring);
 		return;
 	}
+	/* drop our cached copies of the kernel's state and log, then look at what it wrote to memory */
+	flush_dcache(live->log_len + slide, live->log_len + slide + 4);
+	flush_dcache(live->log_ring_at + slide, live->log_ring_at + slide + 4);
+	flush_dcache(live->log_wrapped + slide, live->log_wrapped + slide + 1);
 	len = *(volatile uint32_t *)(live->log_len + slide);
 	ring_at = *(volatile uint32_t *)(live->log_ring_at + slide);
+	if (len > live->log_head + live->log_ring) {
+		len = (uint32_t)(live->log_head + live->log_ring);
+	}
 	if (*(volatile uint8_t *)(live->log_wrapped + slide) && ring_at < live->log_ring) {
+		flush_dcache((uint64_t)(uintptr_t)log, (uint64_t)(uintptr_t)log + live->log_head + live->log_ring);
 		/* rotate the ring left by ring_at: three reversals */
 		reverse(log + live->log_head, ring_at);
 		reverse(log + live->log_head + ring_at, live->log_ring - ring_at);
 		reverse(log + live->log_head, live->log_ring);
 		len = (uint32_t)(live->log_head + live->log_ring);
+	} else if (len > 0) {
+		flush_dcache((uint64_t)(uintptr_t)log, (uint64_t)(uintptr_t)log + len);
 	}
 	if (len <= live->log_head + live->log_ring) {
 		loader_ctx[CTX_LOG_PA] = (uint64_t)(uintptr_t)log;
@@ -432,10 +450,21 @@ compose_live_log(const struct kernel_live *live, uint64_t slide)
 {
 	static const char sep[] = "\n== KERNEL LOG (the kernel is still running) ==\n";
 	const char *log = (const char *)(live->log + slide);
-	uint32_t len = *(volatile uint32_t *)(live->log_len + slide);
-	uint32_t ring_at = *(volatile uint32_t *)(live->log_ring_at + slide);
-	int wrapped = *(volatile uint8_t *)(live->log_wrapped + slide);
+	uint32_t len, ring_at, lmax;
+	int wrapped;
 	uint64_t n, room = sizeof(out_buf) - 8192;
+
+	/* drop our cached copies of the kernel's state and log, then look at what it wrote to memory */
+	flush_dcache(live->log_len + slide, live->log_len + slide + 4);
+	flush_dcache(live->log_ring_at + slide, live->log_ring_at + slide + 4);
+	flush_dcache(live->log_wrapped + slide, live->log_wrapped + slide + 1);
+	len = *(volatile uint32_t *)(live->log_len + slide);
+	ring_at = *(volatile uint32_t *)(live->log_ring_at + slide);
+	wrapped = *(volatile uint8_t *)(live->log_wrapped + slide);
+	lmax = len <= live->log_head + live->log_ring ? len : (uint32_t)(live->log_head + live->log_ring);
+	if (kernel_log_believable(live)) {
+		flush_dcache((uint64_t)(uintptr_t)log, (uint64_t)(uintptr_t)log + lmax);
+	}
 
 	{
 		static int secondary_probe_said;
@@ -466,7 +495,7 @@ compose_live_log(const struct kernel_live *live, uint64_t slide)
 
 		PUT(odd, sizeof(odd) - 1);
 	} else if (!wrapped || ring_at >= live->log_ring) {
-		PUT(log, len <= live->log_head + live->log_ring ? len : live->log_head + live->log_ring);
+		PUT(log, lmax);
 	} else {
 		PUT(log, live->log_head);
 		PUT(log + live->log_head + ring_at, live->log_ring - ring_at);
@@ -474,4 +503,13 @@ compose_live_log(const struct kernel_live *live, uint64_t slide)
 	}
 #undef PUT
 	staged_len = n;
+}
+
+/* the same copy, written to the log partition while the kernel is still running */
+static void
+write_logs_live(const struct kernel_live *live, uint64_t slide)
+{
+	compose_live_log(live, slide);
+	write_logs_ramoops();
+	write_staged_to_log_partition();
 }

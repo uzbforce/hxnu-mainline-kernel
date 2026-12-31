@@ -285,6 +285,10 @@
 		// log-other-cpu;               // keep notes in the log partition while a kernel starts on another core
 		// uefi-charger;                // the firmware has Qualcomm's charger protocols: the loader reads the battery
 		//                              // through them and hands it to the kernel (feature "battery-uefi")
+		// ramoops = <0x48000000 0x00200000 0x00040000 0x00080000 0x00100000>;
+		//                              // the phone's ramoops reserved memory (base, size, record-size, console-size,
+		//                              // pmsg-size): with no logdump partition the loader keeps its log, and the
+		//                              // kernel's, in the dmesg zones; Android's pstore shows them after the reset
 	// };
 
 	// Its UEFI, as arch/arm64/boot/mkboot.py packs it for `fastboot boot`; the build itself is in firmware/NAME/uefi/.

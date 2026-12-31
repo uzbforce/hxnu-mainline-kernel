@@ -218,6 +218,19 @@ diff --git a/osfmk/ipc/mach_port.c b/osfmk/ipc/mach_port.c
  	/* Port is locked and active */
  	service_port_sblabel = label.iol_service->ispl_sblabel;
  	if (service_port_sblabel) {
+diff --git a/osfmk/kern/ast.c b/osfmk/kern/ast.c
+--- a/osfmk/kern/ast.c
++++ b/osfmk/kern/ast.c
+@@ -182,7 +182,8 @@ ast_taken_user(void)
+ 	 * safe to block in a continuation here.
+ 	 */
+ 	if (ast_peek(AST_URGENT) == AST_URGENT) {
+-		ast_t urgent_reason = ast_consume(AST_PREEMPTION);
++		ast_t urgent_reason;
++		urgent_reason = ast_consume(AST_PREEMPTION);
+ 
+ 		assert(urgent_reason & AST_PREEMPT);
+ 
 diff --git a/osfmk/kern/debug.c b/osfmk/kern/debug.c
 --- a/osfmk/kern/debug.c
 +++ b/osfmk/kern/debug.c

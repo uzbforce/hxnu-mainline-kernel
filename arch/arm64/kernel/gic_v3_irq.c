@@ -26,6 +26,7 @@
  */
 #include <mach/mach_types.h>
 #include <kern/debug.h>
+#include <kern/misc_protos.h>
 #include <kern/simple_lock.h>
 #include <os/atomic_private.h>
 #include <arm/cpu_data_internal.h>
@@ -42,7 +43,8 @@
 #if defined(GENERIC_GIC_V3_IRQ)
 
 #define GICD_CTLR               0x0000
-#define GICD_CTLR_ENABLE_G1NS   (1u << 1)
+#define GICD_CTLR_ENABLE_G1     (1u << 0)   /* EnableGrp1NS in the non-secure view with two security states */
+#define GICD_CTLR_ENABLE_G1NS   (1u << 1)   /* EnableGrp1 in the single security state view */
 #define GICD_CTLR_ARE_NS        (1u << 4)
 #define GICD_CTLR_RWP           (1u << 31)
 #define GICD_IGROUPR(n)         (0x0080 + 4 * (n))
@@ -84,6 +86,7 @@
 #define GIC_PRIORITY_DEFAULT    0xa0
 
 static vm_offset_t gicd_base, gicr_base;
+static uint32_t gic_vtimer_intid = GIC_INTID_VTIMER; /* from /arm-io/gic's virtual-timer-intid if given */
 #define GICD_TYPER              0x0004  /* [4:0] ITLinesNumber: SPIs up to 32 * (N + 1) - 1 */
 #define GICD_TYPER_ESPI         (1u << 8)   /* extended SPIs, up to 32 * (ESPI_range [31:27] + 1) + 4095 */
 static uint32_t gic_intid_most = 1019;  /* the last INTID the distributor has, from GICD_TYPER */
@@ -350,11 +353,11 @@ gic_irq_handler(__unused void *target, __unused void *refCon, __unused void *nub
 			break;
 		}
 		gic_active_iar[cpu] = iar | GIC_IAR_TAKEN;
-
-		if (intid == GIC_INTID_VTIMER) {
+		if (intid == gic_vtimer_intid) {
 			/* same sequence as the FIQ path in sleh_fiq() */
 			getCpuDatap()->cpu_decrementer = -1; /* Large */
 			rtclock_intr(TRUE);
+			/* (hakios bring-up: the per-500 timer line was removed for the timer diagnosis) */
 		} else if (intid == GIC_SGI_SIGNAL) {
 			cpu_signal_handler();
 		} else if (intid == GIC_SGI_STOP) {
@@ -462,7 +465,7 @@ gic_v3_irq_sleep_enter(void)
 	vm_offset_t gicr = gicr_cpu_base[cpu_number()];
 
 	if (gicr != 0) {
-		*(volatile uint8_t *)(gicr + GICR_IPRIORITYR(GIC_INTID_VTIMER)) = GIC_PRIORITY_SLEEP_TIMER;
+		*(volatile uint8_t *)(gicr + GICR_IPRIORITYR(gic_vtimer_intid)) = GIC_PRIORITY_SLEEP_TIMER;
 	}
 	__builtin_arm_dsb(DSB_SY);
 	__builtin_arm_wsr64("ICC_PMR_EL1", GIC_PRIORITY_SLEEP_MASK);
@@ -475,7 +478,7 @@ gic_v3_irq_sleep_exit(void)
 	vm_offset_t gicr = gicr_cpu_base[cpu_number()];
 
 	if (gicr != 0) {
-		*(volatile uint8_t *)(gicr + GICR_IPRIORITYR(GIC_INTID_VTIMER)) = GIC_PRIORITY_DEFAULT;
+		*(volatile uint8_t *)(gicr + GICR_IPRIORITYR(gic_vtimer_intid)) = GIC_PRIORITY_DEFAULT;
 	}
 	__builtin_arm_dsb(DSB_SY);
 	__builtin_arm_wsr64("ICC_PMR_EL1", 0xff);
@@ -515,7 +518,7 @@ gic_v3_irq_cpu_init(void)
 {
 	int cpu = cpu_number();
 	vm_offset_t gicr;
-	uint32_t mine = 1u << GIC_INTID_VTIMER;
+	uint32_t mine = 1u << gic_vtimer_intid;
 
 	/*
 	 * (the device tree's node is read once, by the boot processor; the rest is done every time a
@@ -533,6 +536,19 @@ gic_v3_irq_cpu_init(void)
 			panic("gic: no usable /arm-io/gic node in the device tree");
 		}
 		uint64_t const *reg = prop;
+		void const *timer_prop;
+		unsigned int timer_size;
+		if (SecureDTGetProperty(entry, "virtual-timer-intid", &timer_prop, &timer_size) == kSuccess) {
+			if (timer_size != sizeof(uint32_t)) {
+				panic("gic: invalid virtual-timer-intid size %u", timer_size);
+			}
+			uint32_t intid = *(uint32_t const *)timer_prop;
+			if (intid < 16 || intid >= 32) {
+				panic("gic: virtual timer INTID %u is not a PPI", intid);
+			}
+			gic_vtimer_intid = intid;
+			mine = 1u << gic_vtimer_intid;
+		}
 		uint64_t soc_base = pe_arm_get_soc_base_phys(), gicd_phys, gicr_phys, end;
 
 		/*
@@ -612,17 +628,28 @@ gic_v3_irq_cpu_init(void)
 	/* Virtual timer PPI (and those): Group 1 (IRQ), default priority, enabled */
 	gic_write32(gicr + GICR_IGROUPR0, gic_read32(gicr + GICR_IGROUPR0) | mine);
 	gic_write32(gicr + GICR_IGRPMODR0, gic_read32(gicr + GICR_IGRPMODR0) & ~mine);
-	*(volatile uint8_t *)(gicr + GICR_IPRIORITYR(GIC_INTID_VTIMER)) = GIC_PRIORITY_DEFAULT;
+	*(volatile uint8_t *)(gicr + GICR_IPRIORITYR(gic_vtimer_intid)) = GIC_PRIORITY_DEFAULT;
 	gic_write32(gicr + GICR_ISENABLER0, mine);
 
-	/* Distributor: affinity routing, Group 1 enabled (normally already so) */
+	/*
+	 * Distributor: affinity routing, Group 1 enabled (normally already so). Both Group 1
+	 * enable bits, as Linux sets them: with two security states (this phone's GIC) the
+	 * non-secure view has EnableGrp1NS in bit 0 and bit 1 reads as zero, while a GIC in
+	 * the single security state uses bit 1. The timer PPI is enabled after this: with the
+	 * distributor's Group 1 off, its enable does not stay (seen on the phone: read back 0).
+	 */
 	uint32_t ctlr = gic_read32(gicd_base + GICD_CTLR);
-	if ((ctlr & (GICD_CTLR_ENABLE_G1NS | GICD_CTLR_ARE_NS)) != (GICD_CTLR_ENABLE_G1NS | GICD_CTLR_ARE_NS)) {
-		gic_write32(gicd_base + GICD_CTLR, ctlr | GICD_CTLR_ENABLE_G1NS | GICD_CTLR_ARE_NS);
+	uint32_t want = ctlr | GICD_CTLR_ENABLE_G1 | GICD_CTLR_ENABLE_G1NS | GICD_CTLR_ARE_NS;
+	if (ctlr != want) {
+		gic_write32(gicd_base + GICD_CTLR, want);
 		while (gic_read32(gicd_base + GICD_CTLR) & GICD_CTLR_RWP) {
 			/* wait for the write to take effect */
 		}
 	}
+	__builtin_arm_dsb(DSB_SY);
+	/* and again now that Group 1 is on */
+	gic_write32(gicr + GICR_ISENABLER0, mine);
+	__builtin_arm_dsb(DSB_SY);
 
 	/*
 	 * CPU interface: accept all priorities, no preemption grouping, Group 1 on. And no priority
@@ -639,7 +666,7 @@ gic_v3_irq_cpu_init(void)
 
 	ml_install_interrupt_handler(NULL, 0, NULL, gic_irq_handler, NULL);
 	kprintf("gic: v3, distributor %p, cpu %d's redistributor %p, virtual timer on PPI %d\n",
-	    (void *)gicd_base, cpu, (void *)gicr, GIC_INTID_VTIMER);
+	    (void *)gicd_base, cpu, (void *)gicr, gic_vtimer_intid);
 }
 
 #endif /* GENERIC_GIC_V3_IRQ */

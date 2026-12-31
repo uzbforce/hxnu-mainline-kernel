@@ -1,6 +1,44 @@
 # Contributing
 
+> **Made with AI.** This project is built with AI coding agents and human direction. AI help is
+> welcome; say in the pull request what AI wrote and how you checked it.
+
+## This fork: branch `zephyr` (Redmi Note 17 4G)
+
+This fork ([`uzbforce/hxnu-mainline-kernel`](https://github.com/uzbforce/hxnu-mainline-kernel))
+keeps the port work on branch **`zephyr`** (the default branch), based on upstream `common` at
+`af2c2899` (old layout). Upstream later rewrote `common` with no merge base with `zephyr`; do not
+merge upstream `common` into `zephyr`.
+
+- **Contributors without push access:** fork this repository, create a branch from `zephyr`,
+  push your branch to your fork, and open a pull request to `uzbforce/hxnu-mainline-kernel`,
+  base branch **`zephyr`**. Fill in `.github/pull_request_template.md`.
+- **Maintainers (accounts that own the repository):** commit and push directly to `zephyr` (or
+  to your own branch) after the checks pass.
+- **Checks that pass at this base:** `make boards-check kconfig-check`, `make loader`,
+  `python3 workbench/boards_test.py`, `workbench/porting_test.sh`,
+  `workbench/loader_boot_test.sh arch/arm64/boot/loader.efi`,
+  `tools/check-publishable.sh`, `kernel/verify.sh`. `make check` as a whole fails at this base
+  because of stale upstream checks (`lint`, `docs-check` and a few tests); that is not your
+  change. See `AGENTS.md` for the list.
+- **Kernel changes:** work in `kernel/overlay/` or (for Apple's files) export with
+  `kernel/export.sh` from an assembled tree; never edit `kernel/patches/*.patch` by hand.
+- **Device data** goes to [`uzbforce/hakios-device-zephyr`](https://github.com/uzbforce/hakios-device-zephyr),
+  not here. Workspace docs and phone test records go to
+  [`uzbforce/hakios-zephyr`](https://github.com/uzbforce/hakios-zephyr).
+- **Build the zephyr kernel:**
+  `XNU_CPU_FLAGS="-march=armv8-a -mtune=cortex-a73 -DHAKIOS_ARM_V80=1" kernel/build.sh -j8`
+  (needs theos cctools + iPhoneOS 16.5 SDK + assembled XNU tree; see `Documentation/building.md`).
+- **Never commit** Apple files, vendor firmware, device-tree dumps, serial numbers/MAC/IMEI,
+  phone logs, home-directory paths or built output. `tools/check-publishable.sh` looks for some
+  of these.
+
+---
+
 ## Before you send anything
+
+On this fork's base `af2c2899`, `make check` fails on upstream drift; run the checks listed in
+"This fork" above instead. The upstream text below still holds for the files you touch.
 
 ```sh
 make check

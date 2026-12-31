@@ -102,38 +102,32 @@ static int hc_list_is_uefis(void);
 static int hc_log_skips;                /* logs not written this run (said twice at most) */
 static void hc_print_state(const char *when);
 static void hc_take_back(const char *when);
+static void write_logs_ramoops(void);
 
+/* write what compose_logs()/compose_live_log() has staged in out_buf to the log partition */
 static void
-write_logs(const char *klog, uint64_t klog_len)
+write_staged_to_log_partition(void)
 {
 	efi_block_io *bio = find_log_partition();
-
-
-	compose_logs(klog, klog_len);
-	if (bio == NULL) {
-		/* No log partition (QEMU): echo the returned kernel log on the console instead. */
-		if (klog != NULL) {
-			print("\n== KERNEL LOG ==\n");
-			for (uint64_t i = 0; i < klog_len && i < sizeof(out_buf); i++) {      /* (as much as is staged, no more) */
-				put_char(klog[i]);
-			}
-			print("\n== END OF LOG ==\n");
-		}
-		return;
-	}
-	uint64_t bs = bio->media->block_size, len;
+	uint64_t bs, len, lba;
 	efi_status ws, fs = 0, rs = 0;
 	int same = 0;
 
+	if (bio == NULL) {
+		return;
+	}
+	bs = bio->media->block_size;
 	/*
-	 * Nothing past the partition's end: the log is written from its first block, and a logdump smaller than the
-	 * log (or a medium that says its blocks are of no size) is not written at all rather than written beyond.
+	 * Nothing past the partition's end: the log is written at LOG_PARTITION_OFFSET (its first block unless the board
+	 * names another), and a logdump smaller than the log (or a medium that says its blocks are of no size) is not
+	 * written at all rather than written beyond.
 	 */
-	if (bs == 0 || bio->media->last_block >= ~0ULL / bs ||
-	    (len = (staged_len + 1 + bs - 1) / bs * bs) > (bio->media->last_block + 1) * bs) {
-		print("log: NOT WRITTEN to logdump: %d bytes, the partition has %d blocks of %d\n", staged_len + 1,
-		    bio->media->last_block + 1, bs);
-		compose_logs(klog, klog_len);
+	lba = bs ? LOG_PARTITION_OFFSET / bs : 0;
+	if (bs == 0 || LOG_PARTITION_OFFSET % bs != 0 || lba > bio->media->last_block ||
+	    bio->media->last_block >= ~0ULL / bs ||
+	    (len = (staged_len + 1 + bs - 1) / bs * bs) > (bio->media->last_block + 1 - lba) * bs) {
+		print("log: NOT WRITTEN to logdump: %d bytes at offset %x, the partition has %d blocks of %d\n", staged_len + 1,
+		    LOG_PARTITION_OFFSET, bio->media->last_block + 1, bs);
 		return;
 	}
 	/* only through UEFI's own transfer list (see hc_take_back) */
@@ -142,10 +136,9 @@ write_logs(const char *klog, uint64_t klog_len)
 			hc_print_state("log not written");
 			print("log: NOT WRITTEN to logdump: UEFI's transfer list is not the one in the controller\n");
 		}
-		compose_logs(klog, klog_len);
 		return;
 	}
-	ws = bio->write_blocks(bio, bio->media->media_id, 0, len, out_buf);
+	ws = bio->write_blocks(bio, bio->media->media_id, lba, len, out_buf);
 
 	if (!EFI_ERROR(ws)) {
 		/*
@@ -161,12 +154,32 @@ write_logs(const char *klog, uint64_t klog_len)
 		 * the copy the host fetches over USB, not into the partition, which already has the rest.
 		 */
 		if (len <= sizeof(block_buffer)) {
-			rs = bio->read_blocks(bio, bio->media->media_id, 0, len, block_buffer);
+			rs = bio->read_blocks(bio, bio->media->media_id, lba, len, block_buffer);
 			same = !EFI_ERROR(rs) && memcmp(block_buffer, out_buf, len) == 0;
 		}
 	}
 	print("log: %d bytes written to logdump (%x), flushed (%x), read back %s (%x)\n", len, ws, fs,
 	    EFI_ERROR(ws) ? "not tried" : EFI_ERROR(fs) ? "not tried: the flush FAILED" : same ? "the same" : "DIFFERENT", rs);
+}
+
+static void
+write_logs(const char *klog, uint64_t klog_len)
+{
+	compose_logs(klog, klog_len);
+	/* the phone's ramoops memory (the kernel's pstore), when the board names it: the log is there after a reset */
+	write_logs_ramoops();
+	if (find_log_partition() == NULL) {
+		/* No log partition (QEMU): echo the returned kernel log on the console instead. */
+		if (klog != NULL) {
+			print("\n== KERNEL LOG ==\n");
+			for (uint64_t i = 0; i < klog_len && i < sizeof(out_buf); i++) {      /* (as much as is staged, no more) */
+				put_char(klog[i]);
+			}
+			print("\n== END OF LOG ==\n");
+		}
+		return;
+	}
+	write_staged_to_log_partition();
 	compose_logs(klog, klog_len);
 }
 

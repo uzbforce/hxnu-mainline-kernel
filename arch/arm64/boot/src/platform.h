@@ -8,6 +8,7 @@ struct platform {
 	uint64_t gic_dist, gic_redist;   /* GICv3 */
 	uint64_t gic_redist_size;        /* the redistributors' region, 0 = 1 MB (8 GICv3 frames of 128 KB) */
 	uint64_t gic_redist_stride;      /* the distance between redistributors, 0 = as GICR_TYPER says */
+	uint32_t gic_vtimer_intid;       /* the EL1 virtual timer's PPI (16..31); 0 = the generic default, 27 */
 	uint64_t uart;                   /* PL011, 0 if none */
 	uint64_t ufs;                    /* the UFS host controller's registers, 0 if the SoC file does not say */
 	int psci_hvc;                    /* the firmware's power interface is called with HVC, not SMC */
@@ -15,9 +16,18 @@ struct platform {
 	int uefi_charger;                /* the firmware has Qualcomm's charger protocols: the battery is read through them */
 	int cores;                       /* at most this many processor cores, numbered from 0 ... */
 	int core_shift;                  /* ... in this bit of MPIDR: the phone numbers them in the second affinity field */
+	int cores_per_cluster;           /* 0: as core_shift says (0x000, 0x100 ...); n: n cores a cluster, cluster in the
+	                                  * second affinity field and core in the first (SM6225: 4, 0x000-0x003 / 0x100-0x103) */
 	uint32_t timeout_scale;          /* a kernel on several cores gets this much longer to wait for a lock, 0: as it is */
 	uint32_t small_cores;            /* a bit for each of the slower cores, by number: "small-core" in the device tree */
 	uint64_t fb_base;                /* the framebuffer the firmware reports (GOP): it tells this device apart */
+	/*
+	 * The phone's ramoops reserved memory (the kernel's pstore), for the log when the phone has no logdump partition:
+	 * the base, the total size, the size of each dmesg zone (record-size), the console zone and the pmsg zone; the
+	 * zones come in that order. base 0: none, the log is only echoed on the screen.
+	 */
+	uint64_t ramoops;
+	uint32_t ramoops_size, ramoops_record_size, ramoops_console_size, ramoops_pmsg_size;
 	/*
 	 * The one partition of the phone's storage a write may reach, named "darwin": the port's own. Its
 	 * GPT entry as it was when the port was set up (the board file's storage { }); last_lba 0: the

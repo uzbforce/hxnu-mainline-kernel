@@ -25,7 +25,12 @@ struct payload_entry { char name[16]; uint32_t size; uint32_t reserved; };
 #define RESIDENT_RD_RESERVE 0x30000000ULL         /* RAM that must remain for the kernel itself */
 #define PAGE_SIZE_MAX       0x4000ULL
 
-#define LOG_PARTITION       u"logdump"
+/* The zephyr port: the phone has no logdump partition. Android's mtdoops owns the whole "oops" partition and
+ * erases at boot any slot without a valid mtdoops record, so a loader log there is lost. The last 8 MB of
+ * "rawdump" (300 MB, zero in that range, Android does not mount it) holds the loader's log: read it back with
+ * dd if=/dev/block/by-name/rawdump bs=4096 skip=74752 count=512. */
+#define LOG_PARTITION       u"rawdump"
+#define LOG_PARTITION_OFFSET 0x12400000ULL
 #define CHECKPOINT_SELFTEST 999
 #define PANIC_LOG_SIZE      0x80000u
 #define NVRAM_BANK_SIZE     0x2000u

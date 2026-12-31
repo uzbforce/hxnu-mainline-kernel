@@ -624,8 +624,28 @@ def from_dts(text, panel=None):
     if tsens:
         soc['thermal'] = {'tsens': sorted(set(tsens))[:TSENS_MAX]}
     if cpus:
-        # Qualcomm numbers its cores 0x000, 0x100 ...: in MPIDR's second affinity field
-        shift = 8 if any(number >= 0x100 for number, _, _ in cpus) else 0
+        # Qualcomm numbers its cores 0x000, 0x100 ... (MPIDR's second affinity field), 0, 1 ... directly, or in
+        # clusters: the cluster in that field and the core in the low bits (khaje/SM6225: 0x000-0x003 and
+        # 0x100-0x103). The core's index is the numbering the loader, bootcpu=, cpumask and small-cores use.
+        numbers = sorted(number for number, _, _ in cpus)
+        if all(number < 0x100 for number in numbers):
+            shift, cores_per_cluster = 0, None
+            indexes = {number: number for number in numbers}
+        elif numbers == [i << 8 for i in range(len(numbers))]:
+            shift, cores_per_cluster = 8, None
+            indexes = {number: number >> 8 for number in numbers}
+        else:
+            per_cluster = sum(1 for number in numbers if number < 0x100)
+            clustered = (per_cluster and all((number & 0xff) < per_cluster for number in numbers) and
+                         sorted((number >> 8) * per_cluster + (number & 0xff) for number in numbers) ==
+                         list(range(len(numbers))))
+            if clustered:
+                shift, cores_per_cluster = 8, per_cluster
+                indexes = {number: (number >> 8) * per_cluster + (number & 0xff) for number in numbers}
+            else:
+                # (not a layout known here: taken as in the second affinity field, as before)
+                shift, cores_per_cluster = 8, None
+                indexes = {number: number >> 8 for number in numbers}
         capacities = [capacity for _, capacity, _ in cpus if capacity]
         small = 0
         groups = [group for _, _, group in sorted(cpus)]
@@ -633,8 +653,10 @@ def from_dts(text, panel=None):
             soc['cpufreq']['domain_cores'] = [groups.count(group) for group in sorted(set(groups))]
         for number, capacity, _ in cpus:
             if capacities and capacity == min(capacities) and min(capacities) < max(capacities):
-                small |= 1 << (number >> shift)
+                small |= 1 << indexes[number]
         platform.update(cores=len(cpus), core_shift=shift)
+        if cores_per_cluster:
+            platform['cores_per_cluster'] = cores_per_cluster
         if small:
             platform['small_cores'] = small
     if platform:

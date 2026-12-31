@@ -16,7 +16,14 @@
  * application in front: the home screen's pages 46 frames a second against 69 on the A78s alone, Settings' list 56
  * against 86 (cpus=7 against cpus=4, the display driver's fps lines, 25 November).
  */
+/*
+ * The Edge scheduler (built when __ARM_AMP__ is set) needs a CAS-based os_atomic_rmw_loop() -- the
+ * LSE CAS instructions of ARMv8.1+ (sched_clutch.c: "Expecting CAS implementation" under
+ * OS_ATOMIC_USE_LLSC). zephyr's cores are ARMv8.0 (HAKIOS_ARM_V80): no AMP/Edge scheduler yet.
+ */
+#ifndef HAKIOS_ARM_V80
 #define __ARM_AMP__ 1
+#endif
 
 #define BCM2837
 #define BCM2837_BRINGUP
@@ -28,8 +35,12 @@
  * The cores this kernel really runs on (Cortex-A55/A78, QEMU cortex-a76) are
  * ARMv8.2: they set PSTATE.PAN on every exception entry, so the kernel must
  * know to lift it around user memory accesses.
+ * zephyr's cores (Cortex-A53/A73) are ARMv8.0: no PAN (an ARMv8.1 feature). Its
+ * kernel build passes -DHAKIOS_ARM_V80=1 in XNU_CPU_FLAGS (kernel/env.sh).
  */
+#ifndef HAKIOS_ARM_V80
 #define __ARM_PAN_AVAILABLE__     1
+#endif
 
 #define __ARM_ARCH__              8
 #define __ARM_VMSA__              8

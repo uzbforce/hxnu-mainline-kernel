@@ -82,7 +82,7 @@ diff --git a/bsd/conf/Makefile.arm64 b/bsd/conf/Makefile.arm64
 diff --git a/bsd/conf/files b/bsd/conf/files
 --- a/bsd/conf/files
 +++ b/bsd/conf/files
-@@ -108,6 +108,61 @@ bsd/dev/munge.c 			optional config_requires_u32_munging
+@@ -108,6 +108,70 @@ bsd/dev/munge.c 			optional config_requires_u32_munging
  bsd/dev/unix_startup.c			standard
  
  bsd/dev/monotonic.c         optional config_cpu_counters
@@ -92,6 +92,15 @@ diff --git a/bsd/conf/files b/bsd/conf/files
 +bsd/dev/board/virtio_input.c	standard
 +bsd/dev/board/goodix.c	standard
 +bsd/dev/board/bt_uart.c	standard
++bsd/dev/board/usb_lp_usbhub.c	standard
++bsd/dev/board/usb_lp_generic_hub.c	standard
++bsd/dev/board/usb_lp_xhci_rh.c	standard
++bsd/dev/board/usb_lp_xhci_events.c	standard
++bsd/dev/board/usb_lp_xhci_devconf.c	standard
++bsd/dev/board/usb_lp_xhci_commands.c	standard
++bsd/dev/board/usb_lp_xhci.c	standard
++bsd/dev/board/usb_lp_usb.c	standard
++bsd/dev/board/usb_host_zephyr.c	standard
 +bsd/dev/board/bt_host.c	standard
 +bsd/dev/board/bt_wcn6750.c	standard
 +bsd/dev/board/hid.c	standard
@@ -144,7 +153,7 @@ diff --git a/bsd/conf/files b/bsd/conf/files
  
  bsd/libkern/crc32.c			standard
  bsd/libkern/random.c			standard
-@@ -155,6 +210,19 @@ bsd/miscfs/devfs/devfs_vfsops.c		optional devfs
+@@ -155,6 +219,19 @@ bsd/miscfs/devfs/devfs_vfsops.c		optional devfs
  bsd/miscfs/mockfs/mockfs_fsnode.c	optional mockfs
  bsd/miscfs/mockfs/mockfs_vfsops.c	optional mockfs
  bsd/miscfs/mockfs/mockfs_vnops.c	optional mockfs
@@ -164,7 +173,7 @@ diff --git a/bsd/conf/files b/bsd/conf/files
  
  bsd/miscfs/routefs/routefs_ops.c	optional routefs
  
-@@ -380,6 +448,7 @@ bsd/security/audit/audit_syscalls.c		standard
+@@ -380,6 +457,7 @@ bsd/security/audit/audit_syscalls.c		standard
  bsd/security/audit/audit_worker.c		optional config_audit
  
  bsd/pthread/pthread_shims.c		standard
@@ -172,7 +181,7 @@ diff --git a/bsd/conf/files b/bsd/conf/files
  bsd/pthread/pthread_priority.c		standard
  bsd/pthread/pthread_workqueue.c		standard
  
-@@ -403,6 +472,7 @@ bsd/kern/kern_debug.c			standard
+@@ -403,6 +481,7 @@ bsd/kern/kern_debug.c			standard
  bsd/kern/kern_symfile.c			standard
  bsd/kern/kern_descrip.c			standard
  bsd/kern/kern_guarded.c			standard
@@ -351,15 +360,16 @@ diff --git a/makedefs/MakeInc.def b/makedefs/MakeInc.def
  
  SPTM_ENABLED_SOCS_MacOSX = t6000 t8112 t6020 t8122 t6030 t6031 t6041 t6050 t8132 t8142
  EXCLAVES_ENABLED_SOCS_MacOSX = t8142 t6050
-@@ -79,6 +79,7 @@ COMPONENT_LIST	= osfmk bsd libkern iokit pexpert libsa security san
+@@ -79,6 +79,8 @@ COMPONENT_LIST	= osfmk bsd libkern iokit pexpert libsa security san
  COMPONENT	= $(if $(word 2,$(subst /, ,$(RELATIVE_SOURCE_PATH))),$(word 2,$(subst /, ,$(RELATIVE_SOURCE_PATH))),$(firstword $(subst /, ,$(RELATIVE_SOURCE_PATH))))
  COMPONENT_IMPORT_LIST = $(filter-out $(COMPONENT),$(COMPONENT_LIST))
  
-+MACHINE_FLAGS_ARM64_BCM2837 = -DARM64_BOARD_CONFIG_BCM2837 -Xclang -target-feature -Xclang +pan
++# (no +pan: the zephyr port's cores are ARMv8.0 -- Cortex-A53/A73 -- with no PAN; a v8.1+ feature)
++MACHINE_FLAGS_ARM64_BCM2837 = -DARM64_BOARD_CONFIG_BCM2837
  MACHINE_FLAGS_ARM64_T8101 = -DARM64_BOARD_CONFIG_T8101			-mcpu=apple-a14
  MACHINE_FLAGS_ARM64_T8103 = -DARM64_BOARD_CONFIG_T8103                  -mcpu=apple-a14
  MACHINE_FLAGS_ARM64_T6000 = -DARM64_BOARD_CONFIG_T6000			-mcpu=apple-a14
-@@ -1098,8 +1099,10 @@ LDFLAGS_KERNEL_RELEASEARM64     = \
+@@ -1098,8 +1100,10 @@ LDFLAGS_KERNEL_RELEASEARM64     = \
  	$(LDFLAGS_KERNEL_SEGARM64) \
  	$(LDFLAGS_KERNEL_STRIP_LTO)
  
@@ -372,7 +382,7 @@ diff --git a/makedefs/MakeInc.def b/makedefs/MakeInc.def
  
  LDFLAGS_KERNEL_DEVELOPMENTARM64     = \
  	$(LDFLAGS_KERNEL_GENARM64) \
-@@ -1148,10 +1151,14 @@ LDFILES_KERNEL_ONLY = $(TARGET)/all-kpi.exp $(TARGET)/all-alias.exp $(TARGET)/sy
+@@ -1148,10 +1152,14 @@ LDFILES_KERNEL_ONLY = $(TARGET)/all-kpi.exp $(TARGET)/all-alias.exp $(TARGET)/sy
  # Default runtime libraries to be linked with the kernel
  #
  LD_KERNEL_LIBS	   = -lcc_kext

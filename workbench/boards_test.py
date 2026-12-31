@@ -1397,6 +1397,22 @@ class Generate(Sandbox):
         self.assertIn('&platform_phone,', listed)
         self.assertNotIn('&platform_emu,', listed)
 
+    def test_the_loader_keeps_its_log_in_ramoops(self):
+        # no logdump partition: loader { ramoops = base size record-size console-size pmsg-size }, as [reserved-memory] has it
+        self.assertNotIn('.ramoops =', boards.platforms_text(*boards.load()))        # (the test phone names no such memory)
+        self.board('fb-base = <0xe1000000>;',
+                   'fb-base = <0xe1000000>;\n\t\tramoops = <0x48000000 0x200000 0x40000 0x80000 0x100000>;')
+        self.assertEqual(self.problems(), '')
+        text = boards.platforms_text(*boards.load())
+        self.assertIn('.ramoops = 0x48000000ULL, .ramoops_size = 0x200000,', text)
+        self.assertIn('.ramoops_record_size = 0x40000, .ramoops_console_size = 0x80000, .ramoops_pmsg_size = 0x100000,', text)
+        for bad, said in (('<0x48000000 0x200000 0x40000>', 'ramoops is 3 numbers'),
+                          ('<0x48000000 0x80000 0x40000 0x80000 0x100000>', 'does not hold the record'),
+                          ('<0x48000000 0x200000 0x100 0x80000 0x100000>', 'record-size 0x100 is under 512 bytes')):
+            self.board('ramoops = <0x48000000 0x200000 0x40000 0x80000 0x100000>;', f'ramoops = {bad};')
+            self.assertIn(said, self.problems(), bad)
+            self.board(f'ramoops = {bad};', 'ramoops = <0x48000000 0x200000 0x40000 0x80000 0x100000>;')
+
     def test_user_space_gets_what_it_is_told_of_each_board(self):
         text = boards.user_boards_text(*boards.load())
         self.assertIn('\t{ "phone", 0 },', text)        # a board that says nothing of its screen: no shift
@@ -1521,6 +1537,18 @@ class DeviceTree(Sandbox):
         self.assertEqual(devicetree.cells(panel.props['qcom,mdss-dsi-bl-max-level']), [0x7ff])
         self.assertIn('qcom,mdss-dsi-bl-inverted-dbv', panel.props)
         self.assertEqual(devicetree.strings('"a\\0b", "c"'), ['a', 'b', 'c'])
+
+    def test_cores_numbered_in_clusters(self):
+        # SM6225 (khaje): cores 0-1 at MPIDR 0x000-0x001 and 0x100-0x101 (shortened from 4+4): two clusters of two,
+        # the loader's core numbers 0..3 (small-cores by that number, not by MPIDR >> 8)
+        dts = ('/ { cpus { #address-cells = <1>; #size-cells = <0>;'
+               ' cpu@0 { device_type = "cpu"; reg = <0x0>; capacity-dmips-mhz = <0x400>; enable-method = "psci"; };'
+               ' cpu@1 { device_type = "cpu"; reg = <0x1>; capacity-dmips-mhz = <0x400>; enable-method = "psci"; };'
+               ' cpu@100 { device_type = "cpu"; reg = <0x100>; capacity-dmips-mhz = <0x666>; enable-method = "psci"; };'
+               ' cpu@101 { device_type = "cpu"; reg = <0x101>; capacity-dmips-mhz = <0x666>; enable-method = "psci"; };'
+               ' }; };')
+        soc, _, _ = devicetree.from_dts(dts)
+        self.assertEqual(soc['platform'], {'cores': 4, 'core_shift': 8, 'cores_per_cluster': 2, 'small_cores': 0b0011})
 
     def test_what_a_board_needs_is_found(self):
         soc, board, notes = devicetree.from_dts(DTS)

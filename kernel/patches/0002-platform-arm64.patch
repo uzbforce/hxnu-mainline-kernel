@@ -27,12 +27,11 @@ diff --git a/bsd/dev/arm/km.c b/bsd/dev/arm/km.c
  int
  kmputc(__unused dev_t dev, char c)
  {
-@@ -357,6 +369,8 @@ kmoutput(struct tty * tp)
+@@ -357,6 +369,7 @@ kmoutput(struct tty * tp)
  		for (cp = buf; cp < &buf[cc]; cp++) {
  			/* output the buffer one charatcer at a time */
  			*cp = *cp & 0x7f;
-+			/* What user space writes to /dev/console also goes to the loader's log. */
-+			loader_log_putc((char)*cp);
++			/* (hakios bring-up: the loader's log gets it in serial_console.c's _cnputc) */
  		}
  		if (cc > 1) {
  			console_write((char *)buf, cc);
@@ -1594,31 +1593,7 @@ diff --git a/osfmk/arm64/sleh.c b/osfmk/arm64/sleh.c
  void
  sleh_synchronous(arm_context_t *context, uint64_t esr, vm_offset_t far, __unused bool did_initiate_panic_lockdown)
  {
-@@ -804,6 +807,23 @@ sleh_synchronous(arm_context_t *context, uint64_t esr, vm_offset_t far, __unused
- #endif
- 	bool is_user = PSR64_IS_USER(get_saved_state_cpsr(state));
- 
-+	if (is_user && class != ESR_EC_SVC_64) {
-+		/* hakios: the first user-mode faults, on one line each, before they become signals */
-+		static uint32_t hk_user_faults;
-+		if (hk_user_faults++ < 16) {
-+			char line[200];
-+			uint64_t ia = 0, ga = 0;
-+#if HAS_STD_PAC        /* hakios: no key registers on an ARMv8.2 core */
-+			__asm__ volatile ("mrs %0, APIAKeyLo_EL1" : "=r" (ia));
-+			__asm__ volatile ("mrs %0, APGAKeyLo_EL1" : "=r" (ga));
-+#endif
-+			snprintf(line, sizeof(line), "hakios: user exception esr=0x%llx far=0x%lx pc=0x%llx lr=0x%llx sp=0x%llx ia key %s\n",
-+			    esr, far, get_saved_state_pc(state), get_saved_state_lr(state), get_saved_state_sp(state), ia ? "set" : "zero");
-+			loader_log_line(line);
-+			(void)ga;
-+		}
-+	}
-+
- #if CONFIG_SPTM
- 	// Lockdown should only be initiated for kernel exceptions
- 	assert(!(is_user && did_initiate_panic_lockdown));
-@@ -1010,6 +1030,10 @@ sleh_synchronous(arm_context_t *context, uint64_t esr, vm_offset_t far, __unused
+@@ -1010,6 +1013,10 @@ sleh_synchronous(arm_context_t *context, uint64_t esr, vm_offset_t far, __unused
  			break;
  		}
  #endif /* CONFIG_XNUPOST */
@@ -1629,7 +1604,22 @@ diff --git a/osfmk/arm64/sleh.c b/osfmk/arm64/sleh.c
  		handle_uncategorized(&context->ss);
  		break;
  
-@@ -2989,7 +3013,10 @@ handle_simd_trap(arm_saved_state_t *state, uint64_t esr)
+@@ -1265,6 +1272,14 @@ handle_uncategorized(arm_saved_state_t *state)
+ 		codes[1] = instr;
+ 	}
+ 
++	if (PSR64_IS_USER(get_saved_state_cpsr(state))) {
++		static unsigned hk_user_undef;
++
++		if (hk_user_undef++ < 20) {
++			printf("hakios: user undef: pid %d pc %llx instr %x\n", task_pid(current_task()),
++			    (unsigned long long)get_saved_state_pc(state), instr);
++		}
++	}
+ 	exception_triage(exception, codes, numcodes);
+ 	__builtin_unreachable();
+ }
+@@ -2989,7 +3004,10 @@ handle_simd_trap(arm_saved_state_t *state, uint64_t esr)
  	uint32_t                   instr     = 0;
  
  	if (PSR64_IS_KERNEL(get_saved_state_cpsr(state))) {
@@ -1641,7 +1631,7 @@ diff --git a/osfmk/arm64/sleh.c b/osfmk/arm64/sleh.c
  	}
  
  	COPYIN(get_saved_state_pc(state), (char *)&instr, sizeof(instr));
-@@ -3236,12 +3263,23 @@ sleh_interrupt_handler_epilogue(void)
+@@ -3236,12 +3254,23 @@ sleh_interrupt_handler_epilogue(void)
  	recount_leave_interrupt();
  }
  
@@ -2067,13 +2057,18 @@ diff --git a/osfmk/console/serial_console.c b/osfmk/console/serial_console.c
  SECURITY_READ_ONLY_EARLY(struct console_ops) cons_ops[] = {
  	{
  		.putc = serial_putc_options, .getc = _serial_getc,
-@@ -261,6 +267,10 @@ _cnputc(char c, bool poll)
+@@ -261,6 +267,15 @@ _cnputc(char c, bool poll)
  	}
  
  	cons_ops[idx].putc(c, poll);
 +	/* hakios: the console on the screen as well as on the serial port (QEMU: a log to read, a screen to look at) */
 +	if (idx == SERIAL_CONS_OPS && console_on_screen_too) {
 +		vcputc_options(c, poll);
++	}
++	/* hakios bring-up: every console character (kernel printf and /dev/console) goes to the loader's log */
++	{
++		extern void loader_log_putc(char c);
++		loader_log_putc(c);
 +	}
  }
  

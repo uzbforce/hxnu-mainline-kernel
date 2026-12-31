@@ -328,6 +328,30 @@ loader_log_line(const char *line)
 	__builtin_arm_wsr64("DAIF", daif);
 }
 
+/*
+ * hakios: the watching loader runs on the other CPU cluster, which does not share this core's cache.
+ * Clean the lines this core wrote (log characters, its length/ring state, the heartbeat) to memory;
+ * the loader drops its own cached copies before it reads them. Without this it saw heartbeat 1 while
+ * the kernel had already counted to 4, and it got a truncated log at "hang".
+ */
+static inline void
+loader_live_clean_line(const void *p)
+{
+	uintptr_t at = (uintptr_t)p & ~63UL;
+
+	__asm__ volatile ("dc cvac, %0" : : "r" (at) : "memory");
+}
+
+static void
+loader_log_publish(void)
+{
+	loader_live_clean_line(&loader_log_len);
+	loader_live_clean_line(&loader_log_ring_at);
+	loader_live_clean_line(&loader_log_wrapped);
+	loader_live_clean_line(&loader_log_linear);
+	__asm__ volatile ("dsb sy" ::: "memory");
+}
+
 static void
 loader_log_put_locked(char c)
 {
@@ -336,10 +360,13 @@ loader_log_put_locked(char c)
 	}
 	if (loader_log_linear || loader_log_len < LOADER_LOG_HEAD) {
 		if (loader_log_len < LOADER_LOG_SIZE) {
-			loader_log[loader_log_len++] = c;
+			loader_log[loader_log_len] = c;
+			loader_live_clean_line(&loader_log[loader_log_len]);
+			loader_log_len++;
 		}
 	} else {
 		loader_log[LOADER_LOG_HEAD + loader_log_ring_at] = c;
+		loader_live_clean_line(&loader_log[LOADER_LOG_HEAD + loader_log_ring_at]);
 		if (++loader_log_ring_at == LOADER_LOG_RING) {
 			loader_log_ring_at = 0;
 			loader_log_wrapped = true;
@@ -348,6 +375,7 @@ loader_log_put_locked(char c)
 			loader_log_len = LOADER_LOG_HEAD + loader_log_ring_at;
 		}
 	}
+	loader_log_publish();
 }
 
 /* Oldest first: the head, a note about what was dropped, then the ring from its oldest character. */
@@ -733,19 +761,20 @@ static void
 loader_return_timer(__unused thread_call_param_t p0, __unused thread_call_param_t p1)
 {
 	static const char banner[] = "\n--- loader_return_after expired ---\n";
-	uint32_t cpu = 0, as_panic = 0;
+	uint32_t cpu = 0, as_panic = 0, fast = 0;
 
 	for (const char *c = banner; *c; c++) {
 		loader_log_putc(*c);
 	}
 	PE_parse_boot_argn("return_panic", &as_panic, sizeof(as_panic));
+	PE_parse_boot_argn("return_fast", &fast, sizeof(fast));
 	/* the watched processes once more, as the run ends: what is written now reaches the host in the
 	 * log the loader stages after the return, and the one of ten seconds ago may have been pushed out
 	 * of the ring by then (a megabyte of the window server's lines in ten seconds) */
 	if (PE_parse_boot_arg_str("stacks", (char [8]){ 0 }, 8)) {
 		hk_stack_snapshot();
 	}
-	if (!as_panic) {
+	if (!as_panic && !fast) {
 		hakios_var_save_on_return();   /* the data volume kept, while the system is still whole */
 		hakios_adreno_stop();          /* a GPU kept for the system is given back while there is a thread to wait in */
 		hakios_wifi_stop();            /* and the Wi-Fi DSP, if it runs, shut down */
@@ -913,8 +942,7 @@ memory_report(void)
 	char line[256];
 
 	hakios_memory_line(line, sizeof(line));
-	printf("%s", line);
-	memory_volatile_surfaces("");
+	loader_log_line(line);                 /* (log only: the screen belongs to the shell) */
 	hakios_adreno_minute();                /* (and how warm the GPU is, if it is in use) */
 }
 
@@ -967,6 +995,8 @@ hakios_sleep_alive(bool feed)
 	if (feed) {
 		hv_wdt_feed();
 		loader_live.heartbeat++;
+		loader_live_clean_line(&loader_live.heartbeat);
+		__asm__ volatile ("dsb sy" ::: "memory");
 	}
 	return loader_live.stop != 0;
 }
@@ -983,6 +1013,8 @@ hv_wdt_pet(__unused thread_call_param_t p0, __unused thread_call_param_t p1)
 	} else {
 		memory_short();
 	}
+	loader_live_clean_line(&loader_live.heartbeat);
+	__asm__ volatile ("dsb sy" ::: "memory");
 #if HAS_STD_PAC
 	if (loader_live.heartbeat == 1) {
 		extern void hk_ib_report(const char *where);
