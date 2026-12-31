@@ -47,17 +47,19 @@ RAM-only boots with `fastboot boot` (nothing is written to storage). Boot args:
 - DCS backlight works with `backlight=1` (DSI 0x5e94000 version 2.4, on, video) and `backlight=2`
   (brightness sent, restored to 265 at run end). SM6225 has no MDSS GDSC; `backlight.c` skips that
   check when `dispcc-mdss-gdscr` is 0.
+- All four Cortex-A73 cores run with `cpus=4` (test boot; MPIDR `0x100`–`0x103`). The loader lists
+  the boot core's cluster first (kernel `dad39370`), so `cpus=4` does not take an A53 core; the
+  normal image still uses `cpus=1`.
 
-Not done yet: real ADB protocol / `adbd`, touch driver, thermal limits, holding all 4 A73 cores,
-storage, GPU (Adreno 610 v2, pre-GMU), radio (WCN3950), audio, camera, sensors, modem, and
-user-space LSE/LDAPR emulation for later Darwin binaries. The full gap register is in the
-workspace `docs/PORTING_STATUS.md`.
+Not done yet: real ADB protocol / `adbd`, touch driver, thermal limits, storage, GPU (Adreno 610
+v2, pre-GMU), radio (WCN3950), audio, camera, sensors, modem, and user-space LSE/LDAPR emulation
+for later Darwin binaries. The full gap register is in the workspace `docs/PORTING_STATUS.md`.
 
 ## What is in branch `zephyr`
 
 | Area | Files | What changed |
 | --- | --- | --- |
-| Loader core layout | `arch/arm64/boot/src/{run.c,platform.h}`, `arch/arm64/boot/dts/_template/`, `tools/{boards.py,devicetree.py}`, `workbench/boards_test.py` | optional `cores-per-cluster = <N>`; khaje MPIDR numbering; `small-cores` by core index; `virtual-timer-intid` property |
+| Loader core layout | `arch/arm64/boot/src/{run.c,platform.h}`, `arch/arm64/boot/dts/_template/`, `tools/{boards.py,devicetree.py}`, `workbench/boards_test.py` | optional `cores-per-cluster = <N>`; khaje MPIDR numbering; `small-cores` by core index; same-cluster cores listed first for `cpus=4`; `virtual-timer-intid` property |
 | Loader logs and return | `arch/arm64/boot/src/{conventions.h,logstore.c,othercore.c,othercore_start.c,return.c}`, `arch/arm64/kernel/loader_return.c` | log offset in `rawdump`, ramoops pstore output, cache clean/invalidate between cores, PAN/UAO guards for ARMv8.0, `restart_phone` sysctl |
 | ARMv8.0 kernel | `arch/arm64/include/pexpert/BCM2837.h`, `kernel/patches/0001-build.patch` | `HAKIOS_ARM_V80` gates `__ARM_AMP__` and `__ARM_PAN_AVAILABLE__`; no `+pan` flag; build with `XNU_CPU_FLAGS="-march=armv8-a -mtune=cortex-a73 -DHAKIOS_ARM_V80=1"` |
 | GICv3 timer | `arch/arm64/kernel/gic_v3_irq.c`, `kernel/patches/0002-platform-arm64.patch`, `kernel/patches/0004-mach.patch` | `GICD_CTLR` bits 0+1+4 for the non-secure view; virtual timer INTID from `/arm-io/gic` |
