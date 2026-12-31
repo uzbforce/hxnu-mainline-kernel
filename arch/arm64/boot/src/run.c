@@ -806,29 +806,47 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 	 * The processors. The first is the one the kernel starts on. With "cpus=N" in its
 	 * arguments the kernel takes that one and the next N-1 of this list and starts them
 	 * itself (PSCI CPU_ON); "cpumask=M" picks by position, bit 0 being the first. So the
-	 * order matters: after the boot core come those whose numbers are nearest to its own
-	 * (on the phone, where the kernel boots on the biggest core, 7: the other big ones
-	 * 6, 5, 4, then the small ones 3, 2, 1). Only cores that are off are listed: the one
+	 * order matters: with clustered cores (cores_per_cluster), the rest of the boot core's
+	 * cluster comes first, then the other clusters nearest first (SM6225 booting on core 4:
+	 * 4, 5, 6, 7, then 3, 2, 1, 0, so cpus=4 takes the four Cortex-A73s and never an A53).
+	 * Without clusters, the cores nearest the boot core by number come first (on a phone
+	 * booting on 7: 6, 5, 4, then 3, 2, 1). Only cores that are off are listed: the one
 	 * this loader stays on while it watches is not the kernel's, nor any the firmware runs.
 	 */
 	uint64_t cpu_mpidr[8] = { kernel_mpidr };
 	int cpu_count = 1, boot_core = core_number(plat, kernel_mpidr);
 
 	if (more_cores) {
-		for (int distance = 1; distance < plat->cores; distance++) {
-			for (int side = 0; side < 2; side++) {
-				int core = side == 0 ? boot_core + distance : boot_core - distance;
-				uint64_t mpidr = core_mpidr(plat, core);
-				int64_t state;
+		int cpc = plat->cores_per_cluster;
+		int boot_cluster_lo = cpc > 0 ? boot_core / cpc * cpc : 0;
+		int boot_cluster_hi = cpc > 0 ? boot_cluster_lo + cpc : plat->cores;
 
-				if (core < 0 || core >= plat->cores || mpidr == this_mpidr) {
-					continue;
-				}
-				state = psci_call(PSCI_AFFINITY_INFO, mpidr, 0, 0);
-				if (state == 1 || state == PSCI_NOT_SUPPORTED) {
-					cpu_mpidr[cpu_count++] = mpidr;
-				} else if (state >= 0) {
-					print("core %x is not off (the firmware says %d): not the kernel's to take\n", mpidr, (uint64_t)state);
+		for (int pass = 0; pass < (cpc > 0 ? 2 : 1); pass++) {
+			for (int distance = 1; distance < plat->cores; distance++) {
+				for (int side = 0; side < 2; side++) {
+					int core = side == 0 ? boot_core + distance : boot_core - distance;
+					uint64_t mpidr;
+					int64_t state;
+
+					if (core < 0 || core >= plat->cores) {
+						continue;
+					}
+					if (cpc > 0) {
+						int in_cluster = core >= boot_cluster_lo && core < boot_cluster_hi;
+						if ((pass == 0) != in_cluster) {
+							continue;
+						}
+					}
+					mpidr = core_mpidr(plat, core);
+					if (mpidr == this_mpidr) {
+						continue;
+					}
+					state = psci_call(PSCI_AFFINITY_INFO, mpidr, 0, 0);
+					if (state == 1 || state == PSCI_NOT_SUPPORTED) {
+						cpu_mpidr[cpu_count++] = mpidr;
+					} else if (state >= 0) {
+						print("core %x is not off (the firmware says %d): not the kernel's to take\n", mpidr, (uint64_t)state);
+					}
 				}
 			}
 		}
