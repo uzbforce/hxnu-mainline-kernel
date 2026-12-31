@@ -1399,13 +1399,17 @@ void
 hakios_usbhost_init(void)
 {
 	const struct hakios_board *b = hakios_board();
-	int otg = 0;
+	int otg = 0, usb = 0;
 	thread_t thread;
 
 	if (b == NULL || b->name == NULL || strcmp(b->name, "zephyr") != 0) {
 		return;
 	}
 	if (!PE_parse_boot_argn("otg", &otg, sizeof(otg)) || otg == 0) {
+		return;
+	}
+	/* usb= selects device mode (usb_device_zephyr.c): never run both on one controller */
+	if (PE_parse_boot_argn("usb", &usb, sizeof(usb)) && usb != 0) {
 		return;
 	}
 	PE_parse_boot_argn("otg_poll_us", &poll_us, sizeof(poll_us));

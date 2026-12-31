@@ -33,6 +33,7 @@ extern void hakios_backlight_init(void);        /* bsd/dev/board/backlight.c */
 extern void hakios_thermal_init(void);          /* bsd/dev/board/thermal.c */
 extern void hakios_imu_init(void);              /* bsd/dev/board/imu.c */
 extern void hakios_rtc_init(void);              /* bsd/dev/board/rtc.c */
+extern void hakios_usbdevice_init(void);       /* bsd/dev/board/usb_device_zephyr.c */
 extern void hakios_usbhost_init(void);         /* bsd/dev/board/usb_host_zephyr.c */
 
 /* The touch screen: the driver of the controller this board has, if it lists one. */
@@ -149,6 +150,7 @@ hakios_drivers_init(void)
 	if (CONFIG_CAMERA_SM7325) {
 		hakios_camera_init();  /* boot-arg cam=N: the cameras */
 	}
+	hakios_usbdevice_init();          /* boot-arg usb=2: DWC3 CDC-ECM device, live log (udp/5140), shell (tcp/2323) */
 	hakios_usbhost_init();            /* boot-arg otg=3: DWC3 host mode and a USB keyboard on the console */
 	if (CONFIG_BT_WCN_UART) {
 		hakios_bt_uart_init();  /* boot-arg bt=1: Bluetooth UART identification, after RPMh/SPMI users */

@@ -51,7 +51,9 @@ port work on branch **`zephyr`** (the default branch of this fork).
 6. **Phone boot path (zephyr, verified 2026-12-31).** RAM-only `fastboot boot`; normal boot args:
    `-v cpus=1 console_screen=1 console_scale=2 launchd_unsecure_cache=1 thermal=0 bootcpu=4 otg=3`.
    Test-only args (never in the normal image): `otg_debug=1`, `otg_poll_us=N`,
-   `loader_return_after=N return_fast=1`. Reboot from the XNU shell:
+   `loader_return_after=N return_fast=1`; USB device mode test boot replaces `otg=3` with
+   `usb=2` (`usb=1` probe only; `usb=` and `otg=` together start neither mode). Host helper:
+   workspace `workbench/usbdebug.sh`. Reboot from the XNU shell:
    `sysctl kern.hakios.restart_phone=1`. Loader log: last 8 MB of the `rawdump` partition
    (`LOG_PARTITION "rawdump"`, `LOG_PARTITION_OFFSET 0x12400000` in
    `arch/arm64/boot/src/conventions.h`).
@@ -123,12 +125,17 @@ Done and verified on the phone:
 - USB OTG host + SC6601 boost/TCPC (`otg=3`): boot-protocol USB keyboard types at the shell,
   USB mouse works. Files: `drivers/board/usb_host_zephyr.c` and `drivers/board/usb_lp_*.c/h`
   (libpayload xHCI/USB stack, BSD-3; globals prefixed `lp_`).
+- USB device mode + console debugging (`usb=2` test boot): DWC3 CDC-ECM `ue0` at 192.168.7.2/24,
+  live kernel console over UDP to 192.168.7.1:5140, raw console shell on TCP 192.168.7.2:2323.
+  Files: `drivers/board/usb_device_zephyr.c` (adapted from `ios-sapphire`'s `sweet_usb.c`),
+  `arch/arm64/kernel/loader_return.c`, `kernel/patches/0001-build.patch`. Host helper:
+  workspace `workbench/usbdebug.sh`. This is an ADB-like console channel, not the ADB protocol.
 
-Next big item: **DWC3 device mode + ADB-like USB debugging under XNU**, then the remaining
-bring-up drivers in the workspace plan (display/backlight, touch, buttons, thermal/cpufreq,
-storage, GPU, radio, audio, camera, sensors, modem). Open issues: LSE/LDAPR emulation for later
-Darwin user binaries (G2), A610v2 pre-GMU GPU driver (G6), WCN3950 radio (G9), Darwin user-space
-images (G10).
+Next big item: the remaining bring-up drivers in the workspace plan (display/backlight, touch,
+buttons, thermal/cpufreq, storage, GPU, radio, audio, camera, sensors, modem). A real ADB
+protocol/`adbd` transport is open (G13). Other open issues: LSE/LDAPR emulation for later Darwin
+user binaries (G2), A610v2 pre-GMU GPU driver (G6), WCN3950 radio (G9), Darwin user-space images
+(G10).
 
 ## Work style
 

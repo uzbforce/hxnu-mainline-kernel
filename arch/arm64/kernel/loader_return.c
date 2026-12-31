@@ -283,6 +283,8 @@ loader_keep_char(char c)
 	loader_keep_line_len = 0;
 }
 
+extern void hakios_usb_log_putc(char c);        /* bsd/dev/board/usb_device_zephyr.c */
+
 void
 loader_log_putc(char c)
 {
@@ -296,6 +298,7 @@ loader_log_putc(char c)
 	__builtin_arm_wsr("DAIFSet", DAIFSC_IRQF | DAIFSC_FIQF);
 	locked = loader_log_lock_take();
 	loader_log_put_locked(c);
+	hakios_usb_log_putc(c);
 	if (locked) {
 		os_atomic_store(&loader_log_lock, 0, release);
 	}

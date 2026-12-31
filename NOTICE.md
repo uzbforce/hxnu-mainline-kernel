@@ -63,6 +63,14 @@ gyroscope events of Apple's own gyroscope service, in radians per second on the 
 full, said by Darwin's power source in minutes from the charge and an averaged current (its 0701;
 `drivers/board/battery_core.h`, `drivers/board/battery.c`, `drivers/iokit/BoardBattery.cpp`).
 
+## USB device mode
+
+`drivers/board/usb_device_zephyr.c` adapts the SM6225 DWC3 CDC-ECM gadget from
+`Angelpro09xd/ios-sapphire`'s HakiOS patch series (`sweet_usb.c`, patches 0072-0076, 0142, 0159,
+0162, 0224, 0284, 0289-0291; HakiOS/APSL-2.0 lineage), with zephyr clock and DWC3 offsets from
+`drivers/board/usb_host_zephyr.c`. The workspace host helpers `workbench/usbdebug.sh` and
+`workbench/usbdebug.py` are original MIT work.
+
 ## Excluded from this repository
 
 Firmware and binaries of others are not repository content; `tools/check-publishable.sh` looks for them:

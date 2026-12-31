@@ -36,11 +36,15 @@ RAM-only boots with `fastboot boot` (nothing is written to storage). Boot args:
   full kernel log. Reboot from the shell: `sysctl kern.hakios.restart_phone=1`.
 - USB OTG host works (`otg=3`): boot-protocol USB keyboard types at the console shell, USB
   mouse works. SC6601/NU6601 boost and TCPC come up, VBUS ~5006 mV.
+- USB device mode works (`usb=2` test boot; replace `otg=3`, never both): DWC3 CDC-ECM `ue0`
+  at 192.168.7.2/24, live kernel console over UDP to 192.168.7.1:5140, raw console shell on TCP
+  192.168.7.2:2323. Host helper: workspace `workbench/usbdebug.sh`. This is an ADB-like console
+  channel, not the Android ADB protocol.
 
-Not done yet: DWC3 device mode + ADB-like USB debugging under XNU (next), native display and
-backlight, touch, buttons, thermal/cpufreq, storage, GPU (Adreno 610 v2, pre-GMU), radio
-(WCN3950), audio, camera, sensors, modem, and user-space LSE/LDAPR emulation for later Darwin
-binaries. The full gap register is in the workspace `docs/PORTING_STATUS.md`.
+Not done yet: real ADB protocol / `adbd`, native display and backlight, touch, buttons,
+thermal/cpufreq, storage, GPU (Adreno 610 v2, pre-GMU), radio (WCN3950), audio, camera, sensors,
+modem, and user-space LSE/LDAPR emulation for later Darwin binaries. The full gap register is in
+the workspace `docs/PORTING_STATUS.md`.
 
 ## What is in branch `zephyr`
 
@@ -51,6 +55,23 @@ binaries. The full gap register is in the workspace `docs/PORTING_STATUS.md`.
 | ARMv8.0 kernel | `arch/arm64/include/pexpert/BCM2837.h`, `kernel/patches/0001-build.patch` | `HAKIOS_ARM_V80` gates `__ARM_AMP__` and `__ARM_PAN_AVAILABLE__`; no `+pan` flag; build with `XNU_CPU_FLAGS="-march=armv8-a -mtune=cortex-a73 -DHAKIOS_ARM_V80=1"` |
 | GICv3 timer | `arch/arm64/kernel/gic_v3_irq.c`, `kernel/patches/0002-platform-arm64.patch`, `kernel/patches/0004-mach.patch` | `GICD_CTLR` bits 0+1+4 for the non-secure view; virtual timer INTID from `/arm-io/gic` |
 | USB OTG host | `drivers/board/usb_host_zephyr.c`, `drivers/board/usb_lp_*.c/h` (14 files), `drivers/board/drivers.c` | DWC3 host mode, NU6601 boost/TCPC, libpayload xHCI/USB stack (BSD-3), HID boot keyboard/mouse to `cons_cinput()`, boot arg `otg=` |
+| USB device mode | `drivers/board/usb_device_zephyr.c`, `drivers/board/drivers.c`, `drivers/board/usb_host_zephyr.c`, `kernel/patches/0001-build.patch`, `arch/arm64/kernel/loader_return.c` | DWC3 CDC-ECM gadget (adapted from `ios-sapphire`'s `sweet_usb.c` patches), `ue0` 192.168.7.2/24, UDP console log on 5140, raw TCP console shell on 2323, boot arg `usb=`; host conflict skips both USB modes; not the ADB protocol |
+
+## USB debugging (test boot)
+
+For the test image, replace `otg=3` with `usb=2` (never set both; both nonzero starts neither
+USB mode). The phone enumerates as CDC-ECM `ue0` at 192.168.7.2/24; the host side is
+192.168.7.1/24. Use the workspace helper:
+
+```sh
+sudo workbench/usbdebug.sh net          # wait for USB Ethernet and set 192.168.7.1/24
+workbench/usbdebug.sh log logs/usb.log  # live console over UDP 5140
+workbench/usbdebug.sh shell             # raw console shell over TCP 2323
+```
+
+Allow the host firewall on the USB interface first and remove the rule after the test.
+`usb=1` only probes the controller; `usblog=0` / `usbshell=0` disable the two channels;
+`usb_debug=1` adds per-event logs. This is console-level debugging, not the ADB protocol.
 
 ## Build and test
 
@@ -93,8 +114,9 @@ say in the PR what AI wrote and how you checked it.
 
 Our work is MIT (`LICENSES/preferred/MIT`); what extends Apple's kernel and what came from
 HakiOS is APSL-2.0 (`LICENSES/other/APSL-2.0`); the ported libpayload USB files keep their
-BSD-3 licence. The full list is in [NOTICE.md](NOTICE.md). The text below is the upstream
-README for the base.
+BSD-3 licence. `drivers/board/usb_device_zephyr.c` adapts the CDC-ECM gadget from
+`Angelpro09xd/ios-sapphire`'s HakiOS patch series (`sweet_usb.c`) under APSL-2.0. The full list
+is in [NOTICE.md](NOTICE.md). The text below is the upstream README for the base.
 
 ---
 
