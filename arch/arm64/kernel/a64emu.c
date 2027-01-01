@@ -14,7 +14,12 @@
  *   PAC* / AUT* (register forms), XPACI/XPACD    nothing (the pointer stays as it is)
  *   PACGA Xd, Xn, Xm                   Xd = Xn ^ Xm (register 31 the zero register, as pacstrip's EOR)
  *   LDRAA/LDRAB                        LDR of 64 bits, with the pre-index writeback
+ *   LDAPR (RCPC3)                      the load, with an acquire barrier
  *   LDAPUR, LDAPURS, STLUR (RCPC2)     the access, with a barrier for the acquire or release order
+ *   LSE atomics (ARMv8.1)              LDADD/LDCLR/LDEOR/LDSET/LDSMAX/LDSMIN/LDUMAX/LDUMIN,
+ *                                      ST<op>, SWP, CAS, CASP: read-modify-write through the
+ *                                      kernel's copy-in/copy-out, serialized by a lock (a later
+ *                                      step can make these into native exclusives/trampolines)
  *   FJCVTZS (JSCVT)                    JavaScript's double -> int32, Z when exact
  *   SB                                 nothing (the exception return is a context synchronization)
  *
@@ -35,14 +40,39 @@
 #include <kern/misc_protos.h>
 #include <arm64/proc_reg.h>
 #include <machine/atomic.h>
+#ifndef HAKIOS_A64EMU_HOST
+#include <vm/vm_fault.h>
+#include <vm/vm_map_xnu.h>
+#include <mach/vm_statistics.h>
+#endif /* !HAKIOS_A64EMU_HOST */
 
 bool hakios_a64emu(arm_context_t *context);
 
+#ifdef HAKIOS_A64EMU_HOST
+/* (the host test models the VM fault-in step; see workbench/a64emu_test.c) */
+extern bool a64emu_prefault(user_addr_t address, unsigned size, bool write);
+#else
+static bool
+a64emu_prefault(user_addr_t address, unsigned size, bool write)
+{
+	vm_map_t map = current_map();
+	vm_prot_t prot = VM_PROT_READ | (write ? VM_PROT_WRITE : 0);
+
+	(void)size;
+	if (map == VM_MAP_NULL) {
+		return false;
+	}
+	return vm_fault(map, (vm_map_offset_t)address, prot, FALSE, VM_KERN_MEMORY_NONE,
+	           THREAD_UNINT, PMAP_NULL, 0) == KERN_SUCCESS;
+}
+#endif /* HAKIOS_A64EMU_HOST */
+
 enum {
-	EMU_RET, EMU_BR, EMU_BLR, EMU_PAC, EMU_PACGA, EMU_LDRA, EMU_RCPC2, EMU_FJCVTZS, EMU_SB, EMU_KINDS
+	EMU_RET, EMU_BR, EMU_BLR, EMU_PAC, EMU_PACGA, EMU_LDRA, EMU_RCPC2, EMU_LDAPR, EMU_LSE, EMU_FJCVTZS, EMU_SB, EMU_KINDS
 };
 static const char *const emu_names[EMU_KINDS] = {
-	"RETAA/RETAB", "BRAA*", "BLRAA*", "PAC/AUT", "PACGA", "LDRAA/LDRAB", "LDAPUR/STLUR", "FJCVTZS", "SB"
+	"RETAA/RETAB", "BRAA*", "BLRAA*", "PAC/AUT", "PACGA", "LDRAA/LDRAB", "LDAPUR/STLUR", "LDAPR", "LSE atomic",
+	"FJCVTZS", "SB"
 };
 static uint64_t emu_count[EMU_KINDS];
 
@@ -104,6 +134,203 @@ user_store(user_addr_t address, uint64_t value, unsigned size)
 	return copyout(&value, address, size);
 }
 
+/*
+ * The LSE atomics. On a single core the trap handler does not run any other user code between the load
+ * and the store; the lock also keeps the emulated read-modify-writes of several cores from losing each
+ * other's updates. A page that is not there yet is faulted in by vm_fault() and the operation repeated.
+ * (The barriers are the acquire/release ordering the emulated instruction has.)
+ */
+static uint32_t emu_lock_word;
+
+static void
+emu_lock(void)
+{
+	while (!os_atomic_cmpxchg(&emu_lock_word, 0, 1, acquire)) {
+		while (os_atomic_load(&emu_lock_word, relaxed)) {
+		}
+	}
+}
+
+static void
+emu_unlock(void)
+{
+	os_atomic_store(&emu_lock_word, 0, release);
+}
+
+static uint64_t
+emu_mask(unsigned bytes)
+{
+	return bytes >= 8 ? ~0ULL : (1ULL << (bytes * 8)) - 1;
+}
+
+static int64_t
+emu_signed(uint64_t value, unsigned bytes)
+{
+	unsigned bits = bytes * 8;
+
+	if (bits >= 64) {
+		return (int64_t)value;
+	}
+	return (int64_t)(value << (64 - bits)) >> (64 - bits);
+}
+
+static uint64_t
+emu_lse_value(unsigned op, unsigned bytes, uint64_t old, uint64_t operand)
+{
+	uint64_t mask = emu_mask(bytes);
+
+	old &= mask;
+	operand &= mask;
+	switch (op) {
+	case 0:
+		return (old + operand) & mask;                          /* ADD */
+	case 1:
+		return old & ~operand & mask;                           /* CLR */
+	case 2:
+		return (old ^ operand) & mask;                          /* EOR */
+	case 3:
+		return (old | operand) & mask;                          /* SET */
+	case 4:
+		return emu_signed(old, bytes) > emu_signed(operand, bytes) ? old : operand;     /* SMAX */
+	case 5:
+		return emu_signed(old, bytes) < emu_signed(operand, bytes) ? old : operand;     /* SMIN */
+	case 6:
+		return old > operand ? old : operand;                   /* UMAX */
+	case 7:
+		return old < operand ? old : operand;                   /* UMIN */
+	default:
+		return operand;                                         /* SWP */
+	}
+}
+
+static bool
+emu_update(user_addr_t address, unsigned bytes, unsigned op, uint64_t operand,
+    bool acquire, bool release, uint64_t *old_out)
+{
+	if (bytes > 1 && (address & (bytes - 1)) != 0) {
+		return false;
+	}
+	for (int attempt = 0; attempt < 3; attempt++) {
+		uint64_t old;
+
+		emu_lock();
+		if (user_load(address, &old, bytes) == 0) {
+			uint64_t value;
+
+			if (acquire) {
+				__builtin_arm_dmb(0x9);                 /* DMB ISHLD */
+			}
+			value = emu_lse_value(op, bytes, old, operand);
+			if (release) {
+				__builtin_arm_dmb(0xb);                 /* DMB ISH */
+			}
+			if (user_store(address, value, bytes) == 0) {
+				*old_out = old;
+				emu_unlock();
+				if (acquire && release) {
+					__builtin_arm_dmb(0xb);
+				}
+				return true;
+			}
+		}
+		emu_unlock();
+		if (!a64emu_prefault(address, bytes, true)) {
+			return false;
+		}
+	}
+	return false;
+}
+
+static bool
+emu_cas(user_addr_t address, unsigned bytes, uint64_t expected, uint64_t desired,
+    bool acquire, bool release, uint64_t *old_out)
+{
+	if (bytes > 1 && (address & (bytes - 1)) != 0) {
+		return false;
+	}
+	for (int attempt = 0; attempt < 3; attempt++) {
+		uint64_t old;
+
+		emu_lock();
+		if (user_load(address, &old, bytes) == 0) {
+			if (acquire) {
+				__builtin_arm_dmb(0x9);                 /* DMB ISHLD */
+			}
+			if (old == (expected & emu_mask(bytes))) {
+				if (release) {
+					__builtin_arm_dmb(0xb);         /* DMB ISH */
+				}
+				if (user_store(address, desired & emu_mask(bytes), bytes) == 0) {
+					*old_out = old;
+					emu_unlock();
+					if (acquire && release) {
+						__builtin_arm_dmb(0xb);
+					}
+					return true;
+				}
+			} else {
+				*old_out = old;
+				emu_unlock();
+				return true;
+			}
+		}
+		emu_unlock();
+		if (!a64emu_prefault(address, bytes, true)) {
+			return false;
+		}
+	}
+	return false;
+}
+
+static bool
+emu_casp128(user_addr_t address, uint64_t s_lo, uint64_t s_hi, uint64_t t_lo, uint64_t t_hi,
+    bool acquire, bool release, uint64_t *old_lo, uint64_t *old_hi)
+{
+	if ((address & 15) != 0) {
+		return false;
+	}
+	for (int attempt = 0; attempt < 3; attempt++) {
+		uint8_t bytes[16];
+
+		emu_lock();
+		if (copyin(address, bytes, sizeof(bytes)) == 0) {
+			uint64_t lo, hi;
+
+			__builtin_memcpy(&lo, bytes, 8);
+			__builtin_memcpy(&hi, bytes + 8, 8);
+			if (acquire) {
+				__builtin_arm_dmb(0x9);                 /* DMB ISHLD */
+			}
+			if (lo == s_lo && hi == s_hi) {
+				if (release) {
+					__builtin_arm_dmb(0xb);         /* DMB ISH */
+				}
+				__builtin_memcpy(bytes, &t_lo, 8);
+				__builtin_memcpy(bytes + 8, &t_hi, 8);
+				if (copyout(bytes, address, sizeof(bytes)) == 0) {
+					*old_lo = lo;
+					*old_hi = hi;
+					emu_unlock();
+					if (acquire && release) {
+						__builtin_arm_dmb(0xb);
+					}
+					return true;
+				}
+			} else {
+				*old_lo = lo;
+				*old_hi = hi;
+				emu_unlock();
+				return true;
+			}
+		}
+		emu_unlock();
+		if (!a64emu_prefault(address, 16, true)) {
+			return false;
+		}
+	}
+	return false;
+}
+
 /* JavaScript's ToInt32 of a double, as FJCVTZS: the result modulo 2^32, and whether it was exact */
 static uint32_t
 js_int32(uint64_t bits, bool *exact)
@@ -149,6 +376,93 @@ emulate(arm_context_t *context, uint32_t instr, unsigned *kind)
 	uint64_t pc = get_saved_state_pc(ss);
 	unsigned rd = instr & 31, rn = (instr >> 5) & 31, rm = (instr >> 16) & 31;
 
+	if ((instr & 0x3ffffc00U) == 0x38bfc000U) {                     /* LDAPR, every size */
+		unsigned bytes = 1U << (instr >> 30);
+		uint64_t address = xreg(ss, rn, true), value = 0;
+		bool loaded = false;
+
+		*kind = EMU_LDAPR;
+		for (int attempt = 0; attempt < 3 && !loaded; attempt++) {
+			if (user_load((user_addr_t)address, &value, bytes) == 0) {
+				loaded = true;
+				break;
+			}
+			if (!a64emu_prefault((user_addr_t)address, bytes, false)) {
+				return false;
+			}
+		}
+		if (!loaded) {
+			return false;
+		}
+		__builtin_arm_dmb(0x9);                                 /* DMB ISHLD */
+		set_xreg(ss, rd, value, false);
+		set_saved_state_pc(ss, pc + 4);
+		return true;
+	}
+	if ((instr & 0x3f200c00U) == 0x38200000U) {                     /* LSE LD<op>, ST<op>, SWP */
+		unsigned bytes = 1U << (instr >> 30), rs = (instr >> 16) & 31;
+		unsigned o3 = (instr >> 15) & 1, opc = (instr >> 12) & 7;
+		bool acquire = (instr >> 23) & 1, release = (instr >> 22) & 1;
+		uint64_t old;
+
+		if (o3 && opc != 0) {                                   /* (LDAPR above; LD64B and others not ARMv8.1) */
+			return false;
+		}
+		if (!emu_update((user_addr_t)xreg(ss, rn, true), bytes, o3 ? 8 : opc, xreg(ss, rs, false),
+		        acquire, release, &old)) {
+			return false;
+		}
+		*kind = EMU_LSE;
+		set_xreg(ss, rd, old, false);
+		set_saved_state_pc(ss, pc + 4);
+		return true;
+	}
+	if ((instr & 0x3fa07c00U) == 0x08a07c00U) {                     /* LSE CAS */
+		unsigned bytes = 1U << (instr >> 30), rs = (instr >> 16) & 31;
+		bool acquire = (instr >> 22) & 1, release = (instr >> 15) & 1;
+		uint64_t old;
+
+		if (!emu_cas((user_addr_t)xreg(ss, rn, true), bytes, xreg(ss, rs, false), xreg(ss, rd, false),
+		        acquire, release, &old)) {
+			return false;
+		}
+		*kind = EMU_LSE;
+		set_xreg(ss, rs, old, false);
+		set_saved_state_pc(ss, pc + 4);
+		return true;
+	}
+	if ((instr & 0xbfa07c00U) == 0x08207c00U) {                     /* LSE CASP, 32- and 64-bit pairs */
+		unsigned sz = (instr >> 30) & 1, rs = (instr >> 16) & 31;
+		bool acquire = (instr >> 22) & 1, release = (instr >> 15) & 1;
+		user_addr_t address = (user_addr_t)xreg(ss, rn, true);
+		uint64_t s_lo, s_hi, t_lo, t_hi, old_lo = 0, old_hi = 0;
+
+		if ((rs & 1) || (rd & 1)) {                             /* (the pairs are even registers) */
+			return false;
+		}
+		s_lo = xreg(ss, rs, false);
+		s_hi = xreg(ss, rs + 1, false);
+		t_lo = xreg(ss, rd, false);
+		t_hi = xreg(ss, rd + 1, false);
+		if (sz == 0) {
+			uint64_t expected = (s_lo & 0xffffffffULL) | ((s_hi & 0xffffffffULL) << 32);
+			uint64_t desired = (t_lo & 0xffffffffULL) | ((t_hi & 0xffffffffULL) << 32);
+			uint64_t old;
+
+			if (!emu_cas(address, 8, expected, desired, acquire, release, &old)) {
+				return false;
+			}
+			old_lo = old & 0xffffffffULL;
+			old_hi = old >> 32;
+		} else if (!emu_casp128(address, s_lo, s_hi, t_lo, t_hi, acquire, release, &old_lo, &old_hi)) {
+			return false;
+		}
+		*kind = EMU_LSE;
+		set_xreg(ss, rs, old_lo, false);
+		set_xreg(ss, rs + 1, old_hi, false);
+		set_saved_state_pc(ss, pc + 4);
+		return true;
+	}
 	if ((instr & 0xfffffbffU) == 0xd65f0bffU) {                     /* RETAA, RETAB */
 		*kind = EMU_RET;
 		set_saved_state_pc(ss, get_saved_state_reg(ss, 30));

@@ -30,6 +30,14 @@ in_user(user_addr_t address, size_t length)
 	return address >= USER_BASE && address - USER_BASE <= sizeof(user_mem) && length <= sizeof(user_mem) - (address - USER_BASE);
 }
 
+/* the host's stand-in for the kernel's vm_fault(): the operation's address must be in the modeled program */
+bool
+a64emu_prefault(user_addr_t address, unsigned size, bool write)
+{
+	(void)write;
+	return in_user(address, size);
+}
+
 static uint64_t
 peek64(user_addr_t address)
 {
@@ -134,6 +142,7 @@ emu_log(const char *format, ...)
 	emu_lines++;
 }
 
+#define HAKIOS_A64EMU_HOST 1
 #define copyin  user_copyin
 #define copyout user_copyout
 #define printf  emu_log
@@ -351,6 +360,244 @@ each_instruction(void)
 	CHECK(emu_lines == 4, "%u lines for 2000 SB", emu_lines);
 }
 
+/* ---- LSE atomics and LDAPR (ARMv8.1/8.3) ------------------------------------------------------------------------- */
+
+static uint32_t
+lse_ldop(unsigned size, unsigned a, unsigned r, unsigned rs, unsigned op, unsigned rn, unsigned rt)
+{
+	const unsigned o3 = op == 8, opc = op == 8 ? 0 : op;
+
+	return size << 30 | 0x38200000u | a << 23 | r << 22 | rs << 16 | o3 << 15 | opc << 12 | rn << 5 | rt;
+}
+
+static uint32_t
+lse_cas(unsigned size, unsigned a, unsigned r, unsigned rs, unsigned rn, unsigned rt)
+{
+	return size << 30 | 0x08a07c00u | a << 22 | rs << 16 | r << 15 | rn << 5 | rt;
+}
+
+static uint32_t
+lse_casp(unsigned sz, unsigned a, unsigned r, unsigned rs, unsigned rn, unsigned rt)
+{
+	return sz << 30 | 0x08207c00u | a << 22 | rs << 16 | r << 15 | rn << 5 | rt;
+}
+
+static uint32_t
+lse_ldapr(unsigned size, unsigned rn, unsigned rt)
+{
+	return size << 30 | 0x38bfc000u | rn << 5 | rt;
+}
+
+static uint64_t
+lse_mask(unsigned bytes)
+{
+	return bytes >= 8 ? ~0ULL : (1ULL << (bytes * 8)) - 1;
+}
+
+static int64_t
+lse_signed(uint64_t value, unsigned bytes)
+{
+	const unsigned bits = bytes * 8;
+
+	if (bits >= 64) {
+		return (int64_t)value;
+	}
+	return (int64_t)(value << (64 - bits)) >> (64 - bits);
+}
+
+static uint64_t
+lse_model(unsigned op, unsigned bytes, uint64_t mem, uint64_t s)
+{
+	const uint64_t m = lse_mask(bytes);
+
+	mem &= m;
+	s &= m;
+	switch (op) {
+	case 0: return (mem + s) & m;
+	case 1: return mem & ~s & m;
+	case 2: return (mem ^ s) & m;
+	case 3: return (mem | s) & m;
+	case 4: return lse_signed(mem, bytes) > lse_signed(s, bytes) ? mem : s;
+	case 5: return lse_signed(mem, bytes) < lse_signed(s, bytes) ? mem : s;
+	case 6: return mem > s ? mem : s;
+	case 7: return mem < s ? mem : s;
+	default: return s;
+	}
+}
+
+static void
+lse_fill(uint64_t value, unsigned bytes)
+{
+	memset(&user_mem[DATA - USER_BASE], 0x5a, 16);
+	for (unsigned i = 0; i < bytes; i++) {
+		user_mem[DATA - USER_BASE + i] = (uint8_t)(value >> (8 * i));
+	}
+}
+
+static uint64_t
+lse_peek_at(unsigned offset, unsigned bytes)
+{
+	uint64_t value = 0;
+
+	for (unsigned i = 0; i < bytes; i++) {
+		value |= (uint64_t)user_mem[DATA - USER_BASE + offset + i] << (8 * i);
+	}
+	return value;
+}
+
+static uint64_t
+lse_peek(unsigned bytes)
+{
+	return lse_peek_at(0, bytes);
+}
+
+static bool
+lse_around_untouched(unsigned bytes)
+{
+	for (unsigned i = bytes; i < 16; i++) {
+		if (user_mem[DATA - USER_BASE + i] != 0x5a) {
+			return false;
+		}
+	}
+	return true;
+}
+
+static const uint64_t lse_values[] = {
+	0, 1, 2, 0x7f, 0x80, 0xff, 0x100, 0x7fff, 0x8000, 0xffff, 0x7fffffff, 0x80000000, 0xffffffff,
+	0x100000000ull, 0x7fffffffffffffffull, 0x8000000000000000ull, ~0ull, 0x0123456789abcdefull,
+	0xfedcba9876543210ull, 0xdeadbeefcafef00dull,
+};
+#define NLSE_VALUES (sizeof(lse_values) / sizeof(lse_values[0]))
+
+static void
+lse_and_ldapr(void)
+{
+	for (unsigned log2 = 0; log2 < 4; log2++) {
+		const unsigned bytes = 1U << log2;
+		const uint64_t m = lse_mask(bytes);
+
+		for (unsigned order = 0; order < 4; order++) {
+			const unsigned a = order >> 1, r = order & 1;
+
+			for (unsigned op = 0; op <= 8; op++) {
+				for (unsigned i = 0; i < NLSE_VALUES; i += 3) {
+					for (unsigned j = 0; j < NLSE_VALUES; j += 4) {
+						const uint64_t mem = lse_values[i] & m, s = lse_values[j];
+						const uint64_t want = lse_model(op, bytes, mem, s);
+
+						for (unsigned rt = 2; rt != 32; rt = rt == 2 ? 31 : 32) {
+							const uint32_t insn = lse_ldop(log2, rt == 31 ? 0 : a, r, 1, op, 0, rt);
+
+							thread_at(insn);
+							X(1) = s;
+							lse_fill(mem, bytes);
+							CHECK(trap() && PC == CODE + 4, "LSE op %08x", insn);
+							CHECK(lse_peek(bytes) == want && lse_around_untouched(bytes),
+							    "%08x mem %llx op %llx: got %llx want %llx", insn, (unsigned long long)mem,
+							    (unsigned long long)s, (unsigned long long)lse_peek(bytes), (unsigned long long)want);
+							if (rt != 31) {
+								CHECK(X(rt) == mem, "%08x rt %u: got %llx want %llx", insn, rt,
+								    (unsigned long long)X(rt), (unsigned long long)mem);
+							}
+							CHECK(X(0) == DATA && X(1) == s, "%08x changed rn or rs", insn);
+						}
+					}
+				}
+			}
+			for (unsigned i = 0; i < NLSE_VALUES; i++) {
+				for (int equal = 0; equal < 2; equal++) {
+					const uint64_t mem = lse_values[i] & m;
+					const uint64_t expect = equal ? lse_values[i] | ~m : lse_values[(i + 1) % NLSE_VALUES];
+					const uint64_t store = lse_values[(i + 2) % NLSE_VALUES];
+					const uint32_t insn = lse_cas(log2, a, r, 1, 0, 2);
+					const int stored = (expect & m) == mem;
+
+					thread_at(insn);
+					X(1) = expect;
+					X(2) = store;
+					lse_fill(mem, bytes);
+					CHECK(trap() && PC == CODE + 4, "CAS %08x", insn);
+					CHECK(lse_peek(bytes) == (stored ? store & m : mem) && lse_around_untouched(bytes),
+					    "CAS %08x mem %llx expect %llx store %llx: got %llx", insn, (unsigned long long)mem,
+					    (unsigned long long)expect, (unsigned long long)store, (unsigned long long)lse_peek(bytes));
+					CHECK(X(1) == mem && X(2) == store, "CAS %08x: rs %llx rt %llx", insn,
+					    (unsigned long long)X(1), (unsigned long long)X(2));
+				}
+			}
+		}
+	}
+
+	for (unsigned sz = 0; sz < 2; sz++) {
+		const unsigned bytes = 4U << sz;
+		const uint64_t m = lse_mask(bytes);
+
+		for (unsigned order = 0; order < 4; order++) {
+			for (unsigned i = 0; i < NLSE_VALUES; i++) {
+				for (int equal = 0; equal < 2; equal++) {
+					const uint64_t lo = lse_values[i] & m, hi = lse_values[NLSE_VALUES - 1 - i] & m;
+					const uint64_t elo = equal ? lo | ~m : lo ^ 1, ehi = hi;
+					const uint64_t tlo = 0x1111111122222222ull, thi = 0x3333333344444444ull;
+					const uint32_t insn = lse_casp(sz, order >> 1, order & 1, 2, 0, 4);
+					const int stored = (elo & m) == lo && (ehi & m) == hi;
+
+					thread_at(insn);
+					X(2) = elo;
+					X(3) = ehi;
+					X(4) = tlo;
+					X(5) = thi;
+					lse_fill(lo, bytes);
+					for (unsigned k = 0; k < bytes; k++) {
+						user_mem[DATA - USER_BASE + bytes + k] = (uint8_t)(hi >> (8 * k));
+					}
+					CHECK(trap() && PC == CODE + 4, "CASP %08x", insn);
+					CHECK(lse_peek_at(0, bytes) == (stored ? tlo & m : lo) &&
+					    lse_peek_at(bytes, bytes) == (stored ? thi & m : hi) &&
+					    lse_around_untouched(2 * bytes), "CASP %08x mem %llx %llx", insn,
+					    (unsigned long long)lse_peek_at(0, bytes),
+					    (unsigned long long)lse_peek_at(bytes, bytes));
+					CHECK(X(2) == lo && X(3) == hi && X(4) == tlo && X(5) == thi,
+					    "CASP %08x: rs %llx %llx rt %llx %llx", insn, (unsigned long long)X(2),
+					    (unsigned long long)X(3), (unsigned long long)X(4), (unsigned long long)X(5));
+				}
+			}
+		}
+	}
+
+	/* LDAPR, every size */
+	for (unsigned size_log2 = 0; size_log2 < 4; size_log2++) {
+		const unsigned bytes = 1U << size_log2;
+
+		for (unsigned i = 0; i < NLSE_VALUES; i++) {
+			const uint32_t insn = lse_ldapr(size_log2, 0, 2);
+
+			thread_at(insn);
+			lse_fill(lse_values[i], bytes);
+			CHECK(trap() && PC == CODE + 4 && X(2) == (lse_values[i] & lse_mask(bytes)),
+			    "LDAPR %08x: got %llx want %llx", insn, (unsigned long long)X(2),
+			    (unsigned long long)(lse_values[i] & lse_mask(bytes)));
+		}
+	}
+
+	/* unaligned, odd pairs and a bad address stay undefined instructions, with nothing changed */
+	{
+		const uint32_t unaligned = lse_ldop(3, 0, 0, 1, 0, 0, 2);
+		const uint32_t odd_rs = lse_casp(1, 0, 0, 3, 0, 4), odd_rt = lse_casp(1, 0, 0, 2, 0, 5);
+		const uint32_t ldapr = lse_ldapr(2, 0, 2);
+
+		thread_at(unaligned);
+		X(0) = DATA + 1;
+		lse_fill(0x1122334455667788ull, 8);
+		CHECK(!trap() && PC == CODE && lse_peek(8) == 0x1122334455667788ull, "unaligned LSE was emulated");
+		thread_at(odd_rs);
+		CHECK(!trap() && PC == CODE, "CASP with odd Rs was emulated");
+		thread_at(odd_rt);
+		CHECK(!trap() && PC == CODE, "CASP with odd Rt was emulated");
+		thread_at(ldapr);
+		X(0) = 0x1000;
+		CHECK(!trap() && PC == CODE && X(0) == 0x1000, "LDAPR at a bad address was emulated");
+	}
+}
+
 #if defined(__aarch64__)
 /* the processor's FJCVTZS W0, D1 (qemu-aarch64's has JSCVT): the result and Z */
 static uint32_t
@@ -432,6 +679,7 @@ main(int argc, char **argv)
 		{ "acquire_load_whole", acquire_load_whole }, { "ldraa_load_whole", ldraa_load_whole },
 		{ "release_store_whole", release_store_whole }, { "unaligned_and_bad", unaligned_and_bad },
 		{ "pac_unallocated_left", pac_unallocated_left }, { "each_instruction", each_instruction },
+		{ "lse_and_ldapr", lse_and_ldapr },
 #if defined(__aarch64__)
 		{ "against_the_processor", against_the_processor },
 #endif
