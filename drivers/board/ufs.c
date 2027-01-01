@@ -1669,13 +1669,29 @@ ufs_compare_batch(const struct ufs_span *s, uint32_t n, const char *what, bool q
 	at = 0;
 	for (uint32_t i = 0; i < n; i++) {
 		if (memcmp(ufs_cmp_x + at, ufs_cmp_y + at, s[i].len) != 0) {
-			uint64_t k = 0;
+			uint64_t k = 0, ndiff = 0, base;
 
 			while (ufs_cmp_x[at + k] == ufs_cmp_y[at + k]) {
 				k++;
 			}
-			printf("ufs: native check: %s %s: DIFFERENT at byte %llu (%02x through the loader, %02x here): STOP\n",
-			    ufs_page->part[s[i].part].name, what, s[i].offset + k, ufs_cmp_x[at + k], ufs_cmp_y[at + k]);
+			for (uint64_t j = 0; j < s[i].len; j++) {
+				ndiff += ufs_cmp_x[at + j] != ufs_cmp_y[at + j];
+			}
+			printf("ufs: native check: %s %s: DIFFERENT at byte %llu (%02x through the loader, %02x here); "
+			    "%llu of %llu bytes differ: STOP\n", ufs_page->part[s[i].part].name, what, s[i].offset + k,
+			    ufs_cmp_x[at + k], ufs_cmp_y[at + k], ndiff, s[i].len);
+			base = k & ~(uint64_t)15;
+			printf("ufs: native check: %s %s at %llu loader:", ufs_page->part[s[i].part].name, what,
+			    s[i].offset + base);
+			for (uint64_t j = 0; j < 16 && base + j < s[i].len; j++) {
+				printf(" %02x", ufs_cmp_x[at + base + j]);
+			}
+			printf("\nufs: native check: %s %s at %llu here:", ufs_page->part[s[i].part].name, what,
+			    s[i].offset + base);
+			for (uint64_t j = 0; j < 16 && base + j < s[i].len; j++) {
+				printf(" %02x", ufs_cmp_y[at + base + j]);
+			}
+			printf("\n");
 			same = false;
 			ufs_cmp_differ++;
 		}

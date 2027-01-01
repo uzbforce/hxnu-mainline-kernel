@@ -39,10 +39,12 @@ said(const char *format, ...)
 #include "board/ufshc.c"
 #undef printf
 
+static uint64_t fake_map_pa;
+static vm_offset_t fake_map_va;
 vm_offset_t ml_io_map(vm_offset_t phys_addr, vm_size_t size __unused) { return phys_addr; }
-vm_offset_t ml_io_map_unmappable(vm_offset_t p, vm_size_t s __unused, unsigned int f __unused) { return p; }
+vm_offset_t ml_io_map_unmappable(vm_offset_t p, vm_size_t s __unused, unsigned int f __unused) { return fake_map_va != 0 && p == fake_map_pa ? fake_map_va : p; }
 uint64_t kvtophys(vm_offset_t va) { return va; }
-boolean_t pmap_valid_address(uint64_t addr __unused) { return TRUE; }
+boolean_t pmap_valid_address(uint64_t addr __unused) { return FALSE; }
 void FlushPoC_DcacheRegion(vm_offset_t va __unused, size_t length __unused) { }
 boolean_t ml_set_interrupts_enabled(boolean_t enable __unused) { return FALSE; }
 unsigned int cpu_broadcast_xcall(uint32_t *s __unused, boolean_t x __unused, void (*f)(void *) __unused, void *p __unused) { return 0; }
@@ -625,6 +627,39 @@ no_read_before_the_proof(void)
 	CHECK(ufshc_read(0, 0, out, sizeof(out)) == 0 && commands == 1, "rung once proven");
 }
 
+/* UEFI's command descriptor on its own page, away from its transfer list: it is mapped where slot 0 points */
+static void
+uefi_descriptor_elsewhere(void)
+{
+	struct hc_cmd c;
+	static uint32_t ucd_page[PAGE_SIZE / 4] __attribute__((aligned(PAGE_SIZE)));
+	uint8_t upiu[32];
+	uint32_t dw0;
+
+	in();
+	hc_in = false;
+	hc_make_read(&c, 0, 0, 1000, 8);
+	memcpy(ucd_page, c.upiu, sizeof(c.upiu));
+	uefi_list[0] = c.dw0;
+	uefi_list[4] = (uint32_t)UEFI_UCD_PA;
+	uefi_list[5] = (uint32_t)(UEFI_UCD_PA >> 32);
+	hc_uefi_list = uefi_list;
+	hc_uefi_map_pa = UEFI_LO;
+	hc_uefi_map_size = PAGE_SIZE;
+	hc_uefi_map_va = (vm_offset_t)uefi_list;
+	hc_uefi_ucd_map_va = 0;
+	fake_map_pa = UEFI_UCD_PA;
+	fake_map_va = (vm_offset_t)ucd_page;
+	CHECK(hc_uefi_map_ucd() == NULL && hc_uefi_ucd_pa == UEFI_UCD_PA && hc_uefi_ucd_map_va == (vm_offset_t)ucd_page,
+	    "descriptor page mapped");
+	CHECK(hc_uefi_slot0(upiu, &dw0) == NULL && dw0 == c.dw0 && memcmp(upiu, c.upiu, sizeof(upiu)) == 0,
+	    "slot 0 read from the other page");
+	ucd_page[4] = 0;
+	((uint8_t *)ucd_page)[16] = 0x2a;
+	CHECK(hc_uefi_slot0(upiu, &dw0) != NULL, "a write is still refused");
+	fake_map_va = 0;
+}
+
 int
 main(int argc, char **argv)
 {
@@ -634,6 +669,7 @@ main(int argc, char **argv)
 		{ "the_controller_refuses", the_controller_refuses }, { "proved", proved }, { "stuck_when_going_out", stuck_when_going_out }, { "reads_in_flight", reads_in_flight }, { "two_readers", two_readers }, { "a_slow_controller", a_slow_controller }, { "not_usable", not_usable },
 		{ "lost_when_going_out", lost_when_going_out }, { "a_short_read", a_short_read },
 		{ "cleared_slots_retired", cleared_slots_retired }, { "no_read_before_the_proof", no_read_before_the_proof },
+		{ "uefi_descriptor_elsewhere", uefi_descriptor_elsewhere },
 	};
 
 	if (argc < 2) {

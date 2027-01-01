@@ -153,6 +153,8 @@ static uint32_t hc_list_lo, hc_list_hi;         /* this kernel's list's address 
 static volatile uint32_t *hc_uefi_list;         /* UEFI's list, not cached here, only read */
 static uint64_t hc_uefi_map_pa, hc_uefi_map_size;
 static vm_offset_t hc_uefi_map_va;
+static uint64_t hc_uefi_ucd_pa;                 /* UEFI's slot 0 command descriptor page, if not with the list */
+static vm_offset_t hc_uefi_ucd_map_va;
 static struct hc_slot hc_slots[SLOTS];
 static uint32_t hc_nslots;                      /* slots 1..hc_nslots carry reads */
 static uint32_t hc_free;                        /* bit i: hc_slots[i] free */
@@ -1227,6 +1229,29 @@ ufshc_flush(uint8_t lun)
 
 /* ---- the proof, and the switches ---- */
 
+/* Map the page UEFI's slot 0 command descriptor is in: it need not be on the transfer list's page */
+static const char *
+hc_uefi_map_ucd(void)
+{
+	uint64_t ucd = (uint64_t)hc_uefi_list[5] << 32 | hc_uefi_list[4];
+	uint64_t page;
+
+	if (ucd >= hc_uefi_map_pa && ucd + 32 <= hc_uefi_map_pa + hc_uefi_map_size) {
+		return NULL;
+	}
+	page = ucd & ~(uint64_t)PAGE_MASK;
+	if (ucd + 32 > page + PAGE_SIZE || pmap_valid_address(ucd) || pmap_valid_address(ucd + 31)) {
+		return "UEFI's command descriptor is not where it was";
+	}
+	hc_uefi_ucd_pa = page;
+	hc_uefi_ucd_map_va = ml_io_map_unmappable((vm_offset_t)page, PAGE_SIZE, VM_WIMG_WCOMB);
+	if (hc_uefi_ucd_map_va == 0) {
+		hc_uefi_ucd_pa = 0;
+		return "UEFI's command descriptor page cannot be mapped";
+	}
+	return NULL;
+}
+
 /* UEFI's slot 0 holds a read (what the controller would run were it to take no notice of this list) */
 static const char *
 hc_uefi_slot0(uint8_t *upiu, uint32_t *dw0)
@@ -1235,10 +1260,13 @@ hc_uefi_slot0(uint8_t *upiu, uint32_t *dw0)
 	volatile const uint8_t *u;
 
 	*dw0 = hc_uefi_list[0];
-	if (ucd < hc_uefi_map_pa || ucd + 32 > hc_uefi_map_pa + hc_uefi_map_size) {
+	if (ucd >= hc_uefi_map_pa && ucd + 32 <= hc_uefi_map_pa + hc_uefi_map_size) {
+		u = (volatile const uint8_t *)(hc_uefi_map_va + (ucd - hc_uefi_map_pa));
+	} else if (hc_uefi_ucd_map_va != 0 && ucd >= hc_uefi_ucd_pa && ucd + 32 <= hc_uefi_ucd_pa + PAGE_SIZE) {
+		u = (volatile const uint8_t *)(hc_uefi_ucd_map_va + (ucd - hc_uefi_ucd_pa));
+	} else {
 		return "UEFI's command descriptor is not where it was";
 	}
-	u = (volatile const uint8_t *)(hc_uefi_map_va + (ucd - hc_uefi_map_pa));
 	for (int i = 0; i < 32; i++) {
 		upiu[i] = u[i];
 	}
@@ -1656,7 +1684,10 @@ ufshc_probe(const struct ufshc_loader *loader, bool only)
 		hc_uefi_list = (volatile uint32_t *)(hc_uefi_map_va + (uefi_pa - hc_uefi_map_pa));
 		hc_say("ufs: native: UEFI's slot 0: %08x %08x %08x %08x %08x %08x %08x %08x\n", hc_uefi_list[0], hc_uefi_list[1],
 		    hc_uefi_list[2], hc_uefi_list[3], hc_uefi_list[4], hc_uefi_list[5], hc_uefi_list[6], hc_uefi_list[7]);
-		no = hc_uefi_slot0(uefi_upiu, &uefi_dw0);
+		no = hc_uefi_map_ucd();
+		if (no == NULL) {
+			no = hc_uefi_slot0(uefi_upiu, &uefi_dw0);
+		}
 		hc_say("ufs: native: UEFI's last command: UPIU %02x %02x %02x %02x, CDB %02x %02x %02x %02x %02x %02x %02x %02x "
 		    "%02x %02x\n", uefi_upiu[0], uefi_upiu[1], uefi_upiu[2], uefi_upiu[3], uefi_upiu[16], uefi_upiu[17],
 		    uefi_upiu[18], uefi_upiu[19], uefi_upiu[20], uefi_upiu[21], uefi_upiu[22], uefi_upiu[23], uefi_upiu[24],

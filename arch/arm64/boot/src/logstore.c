@@ -46,6 +46,8 @@ static char out_buf[2 * 1024 * 1024];
 /* the storage's reads for the kernel land here (block_poll); also where the log is read back */
 #define BLOCK_BUFFER_SIZE  (4u << 20)
 static uint8_t block_buffer[BLOCK_BUFFER_SIZE] __attribute__((aligned(0x2000)));
+/* the log's read-back has its own buffer: block_buffer is the block service's while the kernel runs */
+static uint8_t log_check_buffer[64 * 1024] __attribute__((aligned(0x1000)));
 static const char *staged_data = out_buf;   /* what "upload" sends: normally the log in out_buf */
 static uint64_t staged_len;
 /*
@@ -153,9 +155,25 @@ write_staged_to_log_partition(void)
 		 * driver must leave possible (the controller is shared with this one). The line goes into
 		 * the copy the host fetches over USB, not into the partition, which already has the rest.
 		 */
-		if (len <= sizeof(block_buffer)) {
-			rs = bio->read_blocks(bio, bio->media->media_id, lba, len, block_buffer);
-			same = !EFI_ERROR(rs) && memcmp(block_buffer, out_buf, len) == 0;
+		if (bs != 0 && bs <= sizeof(log_check_buffer) && len % bs == 0) {
+			uint64_t off = 0;
+
+			same = 1;
+			while (off < len) {
+				uint64_t blocks = (len - off) / bs, take = sizeof(log_check_buffer) / bs;
+				uint32_t chunk;
+
+				if (take > blocks) {
+					take = blocks;
+				}
+				chunk = (uint32_t)(take * bs);
+				rs = bio->read_blocks(bio, bio->media->media_id, lba + off / bs, chunk, log_check_buffer);
+				if (EFI_ERROR(rs) || memcmp(log_check_buffer, out_buf + off, chunk) != 0) {
+					same = 0;
+					break;
+				}
+				off += chunk;
+			}
 		}
 	}
 	print("log: %d bytes written to logdump (%x), flushed (%x), read back %s (%x)\n", len, ws, fs,
