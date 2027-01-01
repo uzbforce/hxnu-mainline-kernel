@@ -20,7 +20,7 @@ struct adreno_board_profile {
 	uint32_t gcc_debug_gpucc;
 	bool zap_must_authenticate;             /* stop when TrustZone does not confirm the zap shader */
 	uint32_t speed_count, default_speed;    /* speeds[0] is "off": the board's speeds follow from 1 */
-	struct adreno_speed speeds[6];
+	struct adreno_speed speeds[9];
 };
 
 /* A642's patch high nibble encodes target, not patch: GMU expects it in [31:28]. */

@@ -35,6 +35,7 @@ the two the same. What each key means is in `arch/arm64/boot/dts/_template/soc.d
 | `touch-ft5x06` | `pins { }` | `touch-i2c { }`: `sda`, `scl`, `interrupt`, `reset`, `address`, `contacts`, `coordinates` | `touchscreen=-1 looks; touchscreen=1` |
 | `bluetooth-wcn6750` | `pins { }`; `clocks { }`; `rpmh { }` | `bt-wcn6750 { }`: `serial-engine`, `wrapper` | `bt=-1 looks; bt=1 identifies the controller; bt=2 is Bluetooth for Darwin` |
 | `touch-ft3683g` | `pins { }`; `clocks { }` | `touch { }`: `serial-engine`, `clocks`, `vote-register`, `votes`, `bus-pins`, `interrupt`, `reset`, `io-enable`, `analog-enable`, `coordinates` | `touchscreen=-1 looks; touchscreen=1` |
+| `gpu-a610v2` | `adreno { }`; `clocks { }` | `gpu { }`: `model`, `chip-id`, `firmware`, `gmem-kb`, `speeds-khz`, `default-speed` | `gpu=1` |
 
 The brightness (`backlight { }`), the thermal floors (`thermal { }`), the PMIC's clock (`rtc { }`, which
 needs `spmi { }` in the SoC file) and the partition that may be written (`storage { }`) are not

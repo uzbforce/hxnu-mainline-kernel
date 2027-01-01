@@ -42,6 +42,8 @@ enum {
 	                                         * and keyboard (board/virtio_net.c, board/virtio_input.c) */
 	HAKIOS_HAS_GPU_A660     = 1u << 14,     /* an Adreno of the A660 family behind a GMU; what differs from one to
 	                                         * the next is the board's gpu { } (board/adreno.c, gpu=1) */
+	HAKIOS_HAS_GPU_A610V2   = 1u << 24,     /* a pre-GMU Adreno 610 v2: the board's gpu { } and the SoC's adreno { }
+	                                         * (board/adreno_a610.c, gpu=1) */
 	/*
 	 * Drivers of one part, wired the way one phone has it (the pins, the bus, the chip): a board lists
 	 * one only if it has that part wired that way. Asked for on any other board, the driver says so and
@@ -151,9 +153,10 @@ struct hakios_board {
 		uint32_t speed_fuse, gaming_fuse;       /* where in the fuses the speed and gaming bins are */
 		uint32_t highest_bank_bit;
 		uint32_t gcc_debug_gpucc;       /* the GPU clock controller's place in GCC's debug multiplexer */
+		uint32_t zap_region;            /* the reserved memory where the zap shader runs (A610: gpu_region) */
 		uint8_t zap_must_authenticate;  /* stop when TrustZone does not confirm the zap shader */
 		uint8_t speed_count, default_speed;     /* how many of speeds_khz; the one to run at, counted from 1 */
-		uint32_t speeds_khz[5], speed_levels[5];        /* the core clock's steps and their supply levels */
+		uint32_t speeds_khz[8], speed_levels[8];        /* the core clock's steps and their supply levels */
 	} gpu;
 
 	/* the PMICs' bus (soc: spmi { }): the blocks of the SPMI arbiter this system reads and writes through */

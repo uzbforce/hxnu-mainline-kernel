@@ -1,0 +1,19 @@
+/dts-v1/;
+
+// Test phone with an Adreno 610 v2: the board data the host test runs the driver against.
+/ {
+	name = "phone-a610";
+	description = "Test phone, Adreno 610 v2";
+	soc = "sm6225";
+	features = "gpu-a610v2";
+
+	gpu {
+		model = "Adreno 610 v2";
+		chip-id = <0x06010001>;
+		firmware = "fw-test";
+		gmem-kb = <132>;
+		zap-region = <0x55615000>;
+		speeds-khz = <320000 465000 600000 785000 1025000 1114800 1260000>;
+		default-speed = <3>;
+	};
+};

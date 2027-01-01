@@ -213,6 +213,16 @@ config ADRENO_A6XX
 	  The GPU's clocks, GMU, zap shader and rings, and the service Darwin's Metal stand-in draws through
 	  (board/adreno.c, the board's "gpu-a660", gpu=1).
 
+config ADRENO_A610
+	bool "Pre-GMU Adreno 610 v2: clocks, zap shader, SMMU and command processor"
+	default y
+	select QCOM_GCC
+	select QCOM_SMMU
+	select QCOM_SCM
+	help
+	  A pre-GMU Adreno 610 v2 (board/adreno_a610.c, the board's "gpu-a610v2", gpu=1): its clocks and
+	  power switches, the zap shader through TrustZone, its SMMU and a command processor self-test.
+
 config WIFI_WCN6750
 	bool "WCN6750 Wi-Fi on the SoC's Wi-Fi DSP"
 	default y

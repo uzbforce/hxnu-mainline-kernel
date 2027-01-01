@@ -35,6 +35,7 @@ extern void hakios_imu_init(void);              /* bsd/dev/board/imu.c */
 extern void hakios_rtc_init(void);              /* bsd/dev/board/rtc.c */
 extern void hakios_usbdevice_init(void);       /* bsd/dev/board/usb_device_zephyr.c */
 extern void hakios_usbhost_init(void);         /* bsd/dev/board/usb_host_zephyr.c */
+extern void hakios_adreno_a610_init(void);      /* bsd/dev/board/adreno_a610.c */
 
 /* The touch screen: the driver of the controller this board has, if it lists one. */
 static void
@@ -113,6 +114,9 @@ hakios_drivers_init(void)
 	hakios_net_init();             /* en0, if something carries its frames */
 	if (CONFIG_ADRENO_A6XX) {
 		hakios_adreno_init();  /* boot-arg adreno=N: the GPU */
+	}
+	if (CONFIG_ADRENO_A610) {
+		hakios_adreno_a610_init();  /* boot-arg gpu=1: a pre-GMU Adreno 610 v2 */
 	}
 	if (CONFIG_BACKLIGHT) {
 		hakios_backlight_init();  /* boot-arg backlight=N: the panel's light, hw.backlight.* */

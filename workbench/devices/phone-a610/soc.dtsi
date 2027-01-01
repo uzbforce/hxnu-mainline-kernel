@@ -1,0 +1,17 @@
+/dts-v1/;
+
+// Test SoC for the pre-GMU Adreno 610 v2 driver: only the blocks that driver reads.
+/ {
+	name = "sm6225";
+	description = "Test SM6225 (khaje)";
+
+	clocks {
+		gcc = <0x01400000>;
+	};
+
+	adreno {
+		gpu = <0x05900000>;
+		gpucc = <0x05990000>;
+		smmu = <0x059a0000>;
+	};
+};
