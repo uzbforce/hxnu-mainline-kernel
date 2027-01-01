@@ -179,6 +179,11 @@ crc_and_empty(void)
 	CHECK(!fts_report_empty(report, sizeof(report) - 1), "not of the report's length");
 	report[sizeof(report) - 1] = 0xfe;
 	CHECK(!fts_report_empty(report, sizeof(report)), "its last byte counts");
+	uint8_t pv2[FTS_PV2_REPORT_BYTES];
+	memset(pv2, 0xff, sizeof(pv2));
+	CHECK(fts_report_empty(pv2, sizeof(pv2)), "pv2 all 0xff");
+	pv2[sizeof(pv2) - 1] = 0xfe;
+	CHECK(!fts_report_empty(pv2, sizeof(pv2)), "pv2 last byte counts");
 }
 
 /* all 0xff with a finger down (its lift missed): decoded as no finger, and the finger lifted */
@@ -200,12 +205,42 @@ idle_lifts(void)
 	CHECK(!fts_decode(report, sizeof(report) - 1, FTS_MAX_X, FTS_MAX_Y, &frame), "not of the report's length: refused");
 }
 
+/* FT3683G pv2: 4-byte header, 8-byte records, 16-bit 1/16-pixel coordinates */
+static void
+pv2(void)
+{
+	uint8_t frame_bytes[FTS_PV2_REPORT_BYTES];
+	struct fts_frame frame = { .active = 0x1234 };
+
+	memset(frame_bytes, 0, sizeof(frame_bytes));
+	frame_bytes[0] = 0;
+	frame_bytes[1] = 0x21;
+	frame_bytes[4] = 0x82;
+	frame_bytes[5] = 0xa8;
+	frame_bytes[6] = 0x02;
+	frame_bytes[7] = 0x7b;
+	frame_bytes[8] = 0x5a;
+	CHECK(fts_decode_pv2(frame_bytes, sizeof(frame_bytes), FTS_MAX_X, FTS_MAX_Y, &frame), "the pv2 report");
+	CHECK(frame.active == 1 && frame.x[0] == 0x2a85 && frame.y[0] == 0x27ba,
+	    "finger 0 at %#x,%#x (active %#x)", frame.x[0], frame.y[0], frame.active);
+	frame_bytes[1] = 0x20;
+	CHECK(fts_decode_pv2(frame_bytes, sizeof(frame_bytes), FTS_MAX_X, FTS_MAX_Y, &frame) && frame.active == 0,
+	    "no fingers");
+	frame_bytes[1] = 0x22;
+	frame_bytes[12] = 0; frame_bytes[13] = 0; frame_bytes[14] = 0x02; frame_bytes[15] = 0;
+	CHECK(!fts_decode_pv2(frame_bytes, sizeof(frame_bytes), FTS_MAX_X, FTS_MAX_Y, &frame), "one id twice");
+	frame_bytes[1] = 0x21;
+	frame_bytes[4] = 0xff; frame_bytes[5] = 0xff; frame_bytes[6] = 0x0f; frame_bytes[7] = 0xff; frame_bytes[8] = 0xff;
+	CHECK(!fts_decode_pv2(frame_bytes, sizeof(frame_bytes), FTS_MAX_X, FTS_MAX_Y, &frame), "off the panel");
+	CHECK(!fts_decode_pv2(frame_bytes, sizeof(frame_bytes) - 1, FTS_MAX_X, FTS_MAX_Y, &frame), "wrong length");
+}
+
 int
 main(int argc, char **argv)
 {
 	static const struct { const char *name; void (*run)(void); } scenarios[] = {
 		{ "decoded", decoded }, { "refused", refused }, { "touches", touches }, { "crc_and_empty", crc_and_empty },
-		{ "idle_lifts", idle_lifts },
+		{ "idle_lifts", idle_lifts }, { "pv2", pv2 },
 	};
 
 	if (argc < 2) {

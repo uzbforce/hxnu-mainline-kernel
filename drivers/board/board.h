@@ -49,6 +49,8 @@ enum {
 	 */
 	HAKIOS_HAS_TOUCH_GOODIX    = 1u << 5,   /* Goodix GT9916 or FocalTech FT3680 on SPI, wired as touch { } says (board/goodix.c) */
 	HAKIOS_HAS_TOUCH_FT3658U   = 1u << 6,   /* FocalTech FT3658U on SPI, wired as touch { } says (board/fts.c) */
+	HAKIOS_HAS_TOUCH_FT3683G   = 1u << 23,  /* FocalTech FT3683G on SPI, wired as touch { } says, its supplies switched by
+	                                         * GPIOs (board/fts.c) */
 	HAKIOS_HAS_SPEAKER_AW88261 = 1u << 7,   /* two Awinic AW88261 amplifiers on I2C (board/speaker.c, board/sound.c) */
 	HAKIOS_HAS_HAPTIC_AW86927  = 1u << 8,   /* an Awinic AW86927 vibration motor driver (board/haptic.c) */
 	HAKIOS_HAS_TORCH_PM8350C   = 1u << 9,   /* the flash LED module of a PM8350C (board/torch.c) */
@@ -87,6 +89,7 @@ enum {
 #define HAKIOS_CPU_GROUPS       4               /* groups of cores with a clock of their own, at most */
 #define HAKIOS_TSENS_MAX        8               /* TSENS controllers of a SoC, at most (SM8845 has seven) */
 #define HAKIOS_CAMERA_CLOCKS    8               /* MCLKs, and CSI receivers, of a SoC's camera, at most */
+#define HAKIOS_PIN_TILE_RANGES  16              /* pin ranges of a tiled pin controller, at most */
 
 /* the layouts of the cores' frequency hardware (soc: cpufreq { block }; board/cpufreq_hw.h) */
 enum {
@@ -164,7 +167,12 @@ struct hakios_board {
 
 	/* the SoC's own pins (soc: pins { }) */
 	struct {
-		uint32_t tlmm;                  /* where GPIO 0's registers are; GPIO n's are 0x1000 n further */
+		uint32_t tlmm;                  /* with no tiles, where GPIO 0's registers are; with tiles, the controller's base */
+		uint8_t tile_range_count;       /* pin ranges whose registers are in a tile at an offset; 0: one block */
+		struct {
+			uint32_t offset;        /* from tlmm: the tile's base */
+			uint8_t first, last;    /* the pins in that tile, included */
+		} tile_range[HAKIOS_PIN_TILE_RANGES];
 	} pins;
 
 	/* the SMMU that stands between the SoC's devices and memory (soc: smmu { }); the GPU has its own (adreno { }) */
@@ -269,10 +277,12 @@ struct hakios_board {
 		uint8_t vote[5];                /* its bits for: core 2x, core, the two bus clocks, the engine */
 		uint8_t data_in, data_out, clock, chip_select;  /* the bus's four pins of the SoC */
 		uint8_t interrupt, reset;       /* low: the chip has a report; low: in reset */
+		int16_t io_enable;              /* a pin that switches the chip's I/O supply on, -1: none */
 		int16_t analog_enable;          /* a pin that switches the chip's analog supply on, -1: none */
 		int16_t vendor_pin[2];          /* two straps that say which maker's controller is fitted, -1: none */
 		const char *io_supply, *analog_supply;  /* regulators by their names in RPMh's command database; NULL: none */
 		uint32_t max_x, max_y;          /* the largest coordinates the controller reports; 0: not said */
+		uint32_t spi_hz;                /* the bus's largest clock, in Hz; 0: the driver's default (12 MHz) */
 	} touch;
 
 	/*
@@ -416,6 +426,41 @@ struct hakios_board {
 		uint32_t floor_mhz[HAKIOS_CPU_GROUPS];  /* the slowest each group of cores is held back to */
 	} thermal;
 };
+
+/* A pin's register base offset in the pin controller (soc: pins { tiles }): 0 when it has no tiles. */
+static inline uint32_t
+hakios_tlmm_offset(const struct hakios_board *board, unsigned pin)
+{
+	unsigned i;
+
+	if (board != NULL) {
+		for (i = 0; i < board->pins.tile_range_count; i++) {
+			if (pin >= board->pins.tile_range[i].first && pin <= board->pins.tile_range[i].last) {
+				return board->pins.tile_range[i].offset;
+			}
+		}
+	}
+	return 0;
+}
+
+/* How much of the pin controller a driver maps: one block's 1 MiB, or up to the end of its highest tile. */
+static inline uint32_t
+hakios_tlmm_span(const struct hakios_board *board)
+{
+	uint32_t span = 0x100000;
+	unsigned i;
+
+	if (board != NULL) {
+		for (i = 0; i < board->pins.tile_range_count; i++) {
+			uint32_t end = board->pins.tile_range[i].offset +
+			    0x1000u * ((uint32_t)board->pins.tile_range[i].last + 1);
+			if (end > span) {
+				span = end;
+			}
+		}
+	}
+	return span;
+}
 
 /* The board this kernel runs on; NULL when the loader named none, or one the table has not got. */
 const struct hakios_board *hakios_board(void);

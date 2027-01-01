@@ -69,6 +69,7 @@ class U64(int):
 # key: (type, required). Types: str, int (32-bit), U64, bool, [int] and so on; a tuple of strings is a choice.
 TSENS_MAX = 8   # HAKIOS_TSENS_MAX (drivers/board/board.h)
 CAMERA_CLOCKS = 8       # HAKIOS_CAMERA_CLOCKS (the same)
+PIN_TILE_RANGES = 16    # HAKIOS_PIN_TILE_RANGES (the same)
 # where camcc has what the camera's driver switches (offsets in it, and the GCC's camera clocks in the GCC):
 # one each, and a list each of the MCLKs and of the CSI receivers' clocks
 CAMCC_OFFSETS = ('top_gdsc', 'pll0', 'pll2', 'slow_ahb_rcg', 'camnoc_axi_rcg', 'cphy_rx_rcg', 'ife_csid_rcg', 'ife_rcg',
@@ -103,7 +104,7 @@ SOC_SCHEMA = {
              'ee': (int, False), 'channel_map': (int, False), 'bus': (int, False)},
     'adreno': {'gpu': (int, True), 'gmu': (int, True), 'gpucc': (int, True), 'cx_misc': (int, True), 'rscc': (int, True),
                'smmu': (int, True), 'pdc': (int, True), 'qfprom': (int, True), 'tsens': (int, False)},
-    'pins': {'tlmm': (int, True)},
+    'pins': {'tlmm': (int, True), 'tiles': ([int], False)},
     'smmu': {'apps': (int, True), 'audio_stream': ([int], False), 'wifi_stream': ([int], False),
              'camera_stream': ([int], False)},
     'camera': {'camcc': (int, True), 'ife': (int, True), 'csid': (int, True), 'csiphy': (int, True),
@@ -144,8 +145,9 @@ BOARD_SCHEMA = {
             'full_scale': (int, True), 'mount': ([str], True)},
     'touch': {'serial_engine': (int, True), 'clocks': ([int], True), 'vote_register': (int, True), 'votes': ([int], True),
               'bus_pins': ([int], True),
-              'interrupt': (int, True), 'reset': (int, True), 'io_supply': (str, True), 'analog_supply': (str, False),
-              'analog_enable': (int, False), 'vendor_pins': ([int], False), 'coordinates': ([int], False)},
+              'interrupt': (int, True), 'reset': (int, True), 'io_supply': (str, False), 'analog_supply': (str, False),
+              'io_enable': (int, False), 'analog_enable': (int, False), 'vendor_pins': ([int], False),
+              'coordinates': ([int], False), 'spi_hz': (int, False)},
     # a touch controller on two of the SoC's pins as I2C (board/ft5x06.c): nothing of a serial engine's
     'touch_i2c': {'sda': (int, True), 'scl': (int, True), 'interrupt': (int, True), 'reset': (int, True),
                   'address': (int, True), 'contacts': (int, True), 'coordinates': ([int], True),
@@ -195,6 +197,7 @@ FEATURE_NEEDS = {'bluetooth-wcn-uart': ('pins', 'clocks', 'rpmh', 'spmi'), 'virt
                  # the part drivers that drive the SoC's pins, switch a bus's clocks on in the GCC, ask RPMh
                  # for a part's supply, and give a device its addresses in the SMMU
                  'touch-goodix': ('pins', 'clocks', 'rpmh'), 'touch-ft3658u': ('pins', 'clocks', 'rpmh'),
+                 'touch-ft3683g': ('pins', 'clocks'),     # (and rpmh, if its [touch] names a supply: feature_needs())
                  'touch-ft5x06': ('pins',),      # (and rpmh, if its touch_i2c names a supply: feature_needs())
                  'speaker-aw88261': ('pins', 'clocks', 'rpmh', 'smmu'), 'haptic-aw86927': ('pins',),
                  'imu-lsm6dso': ('pins',), 'imu-bmi160': ('pins',),
@@ -218,6 +221,7 @@ FEATURE_BOOTARGS = {
     'virtio': 'virtio_net=1, virtio_input=1',
     'touch-goodix': 'touchscreen=1',
     'touch-ft3658u': 'touchscreen=1',
+    'touch-ft3683g': 'touchscreen=-1 looks; touchscreen=1',
     'touch-ft5x06': 'touchscreen=-1 looks; touchscreen=1',
     'speaker-aw88261': 'speaker_probe=N looks; sound=N with adsp=1',
     'haptic-aw86927': 'haptic=N',
@@ -235,12 +239,15 @@ PART_DRIVERS = ('bluetooth', 'touch', 'speaker', 'haptic', 'imu', 'torch', 'came
 # ... and of the board's own file
 FEATURE_NEEDS_OF_BOARD = {'bluetooth-wcn-uart': 'bluetooth', 'gpu-a660': 'gpu', 'adsp': 'adsp', 'buttons-pmic': 'buttons', 'torch-pm8350c': 'torch',
                           'haptic-aw86927': 'haptic', 'speaker-aw88261': 'speaker', 'mic-wcd938x': 'mic', 'touch-goodix': 'touch',
-                          'touch-ft3658u': 'touch', 'touch-ft5x06': 'touch_i2c', 'camera-sm7325': 'camera', 'imu-lsm6dso': 'imu',
+                          'touch-ft3658u': 'touch', 'touch-ft3683g': 'touch', 'touch-ft5x06': 'touch_i2c',
+                          'camera-sm7325': 'camera', 'imu-lsm6dso': 'imu',
                           'imu-bmi160': 'imu', 'bluetooth-wcn6750': 'bt_wcn6750'}
 # ... and what a controller's driver uses of [touch] beyond what every one needs
-TOUCH_NEEDS = {'touch-goodix': ('analog_enable', 'vendor_pins', 'coordinates'), 'touch-ft3658u': ('analog_supply',)}
+TOUCH_NEEDS = {'touch-goodix': ('io_supply', 'analog_enable', 'vendor_pins', 'coordinates'),
+               'touch-ft3658u': ('io_supply', 'analog_supply'),
+               'touch-ft3683g': ('io_enable', 'analog_enable', 'coordinates')}
 # the touch controllers' drivers, each a feature: a board has one controller (board/drivers.c starts one)
-TOUCH_CHIPS = ('touch-goodix', 'touch-ft3658u', 'touch-ft5x06')
+TOUCH_CHIPS = ('touch-goodix', 'touch-ft3658u', 'touch-ft3683g', 'touch-ft5x06')
 # what a chip of the FT5x06 family can say (board/ft5x06_report.h): so many fingers, coordinates of 12 bits; and the
 # analog supply its data sheets allow, 2.6 to 3.6 V
 FT5X06_CONTACTS, FT5X06_COORDINATE_MAX, FT5X06_ANALOG_MV = 10, 0xfff, (2600, 3600)
@@ -350,6 +357,9 @@ def feature_needs(feature, board, soc):
     if feature == 'touch-ft5x06' and isinstance(wired, dict) and ('io_supply' in wired or 'analog_supply' in wired) and \
             'rpmh' not in soc:
         needs.append(f'[rpmh] in {soc_file} (its [touch_i2c] names a supply, which is asked of RPMh)')
+    if feature == 'touch-ft3683g' and isinstance(touch, dict) and \
+            any(key in touch for key in ('io_supply', 'analog_supply')) and 'rpmh' not in soc:
+        needs.append(f'[rpmh] in {soc_file} (its [touch] names a supply, which is asked of RPMh)')
     spmi, display = soc.get('spmi'), soc.get('display')
     if feature in WRITES_TO_PMIC and isinstance(spmi, dict) and 'channels' not in spmi:
         needs.append(f'channels in [spmi] of {soc_file}')
@@ -416,7 +426,8 @@ def features_text():
             'needs `[spmi]` in the SoC file) and the partition that may be written (`[storage]`) are not',
             'features: a board has them by giving the section. `display-scan` follows a video panel\'s readout as well.',
             '`touch-ft5x06` needs `[rpmh]` in the SoC file as well when its `[touch_i2c]` names a regulator',
-            '(`io_supply`, `analog_supply` with `analog_millivolts`): a supply that is always on is not named.',
+            '(`io_supply`, `analog_supply` with `analog_millivolts`): a supply that is always on is not named; so does',
+            '`touch-ft3683g` when its `[touch]` names one.',
             '',
             '"nothing" is what the checker asks for, not what the driver needs of the phone. `modem-sm7325` has',
             'where an SM7325 keeps its shared memory, its command database and the modem\'s memory in its code',
@@ -597,6 +608,37 @@ def bluetooth_problems(where, bt, problems):
         problems.add(where, 'nvm and firmware go with rampatch: the configuration is sent after the patch')
 
 
+def pin_tiles(pins):
+    """A SoC file's tiled pins, as [(offset, first, last)]; [] when the pins are one block. Raises ValueError for a bad list."""
+    items = pins.get('tiles', []) if isinstance(pins, dict) else []
+    ranges = []
+    at = 0
+
+    while at < len(items):
+        offset = items[at]
+        at += 1
+        if offset < 0x1000 or offset > 0x1000000 or offset & 0xfff:
+            raise ValueError(f'tile offset {offset:#x}: a page-aligned offset into the pin controller, 0x1000 to 0x1000000')
+        start = len(ranges)
+        while at + 1 < len(items) and items[at] <= 255 and items[at + 1] <= 255:
+            first, last = items[at], items[at + 1]
+            if first > last:
+                raise ValueError(f'tile pin range {first}..{last}: first is above last')
+            ranges.append((offset, first, last))
+            at += 2
+        if len(ranges) == start:
+            raise ValueError(f'tile at {offset:#x}: no pin range (first, last) follows its offset')
+    if len(ranges) > PIN_TILE_RANGES:
+        raise ValueError(f'tiles lists {len(ranges)} pin ranges: at most {PIN_TILE_RANGES}')
+    seen = {}
+    for offset, first, last in ranges:
+        for pin in range(first, last + 1):
+            if pin in seen and seen[pin] != offset:
+                raise ValueError(f'pin {pin} is in two tiles: {seen[pin]:#x} and {offset:#x}')
+            seen[pin] = offset
+    return ranges
+
+
 def load_soc(path, problems):
     """A package's soc.dtsi, checked; None when it cannot be read."""
     if not path.exists():
@@ -639,6 +681,12 @@ def load_soc(path, problems):
             if key in smmu and (len(smmu[key]) != 2 or any(not 0 <= v <= 0x7fff for v in smmu[key])):
                 problems.add(f'{shown(path)} [smmu]', f'{key} is a stream ID and its mask (the device tree\'s iommus), '
                              'two numbers of 15 bits')
+    pins = data.get('pins')
+    if isinstance(pins, dict) and isinstance(pins.get('tiles'), list):
+        try:
+            pin_tiles(pins)
+        except ValueError as error:
+            problems.add(f'{shown(path)} [pins]', str(error))
     return data
 
 
@@ -746,6 +794,7 @@ def load(problems=None):
         touch = data.get('touch')
         if touch is not None:
             wires = list(touch['bus_pins']) + [touch['interrupt'], touch['reset']] + list(touch.get('vendor_pins', [])) + \
+                ([touch['io_enable']] if 'io_enable' in touch else []) + \
                 ([touch['analog_enable']] if 'analog_enable' in touch else [])
             if len(touch['bus_pins']) != 4 or len(touch.get('vendor_pins', [0, 0])) != 2 or \
                     any(not 0 <= pin <= 255 for pin in wires) or len(set(wires)) != len(wires):
@@ -762,6 +811,8 @@ def load(problems=None):
                 problems.add(f'{rel} [touch]', 'votes are five different bits of the vote register, 0 to 31')
             if touch['serial_engine'] == 0 or touch['serial_engine'] & 0xfff:
                 problems.add(f'{rel} [touch]', 'serial_engine is where the engine\'s registers are: a page\'s address, not 0')
+            if 'spi_hz' in touch and not 1000000 <= touch['spi_hz'] <= 12000000:
+                problems.add(f'{rel} [touch]', 'spi_hz is the bus clock the controller allows: 1000000 to 12000000 Hz')
         wired = data.get('touch_i2c')
         if wired is not None:
             wires = [wired[key] for key in ('sda', 'scl', 'interrupt', 'reset')] + \
@@ -1072,7 +1123,14 @@ def table_text(socs, boards):
                     '\t\t},']
         pins = soc.get('pins')
         if pins:
-            out.append(f'\t\t.pins = {{ .tlmm = {pins["tlmm"]:#010x} }},')
+            ranges = pin_tiles(pins) if isinstance(pins.get('tiles'), list) else []
+            if ranges:
+                entries = ', '.join(f'{{ .offset = {offset:#x}, .first = {first}, .last = {last} }}'
+                                    for offset, first, last in ranges)
+                out.append(f'\t\t.pins = {{ .tlmm = {pins["tlmm"]:#010x}, .tile_range_count = {len(ranges)},')
+                out.append(f'\t\t         .tile_range = {{ {entries} }} }},')
+            else:
+                out.append(f'\t\t.pins = {{ .tlmm = {pins["tlmm"]:#010x} }},')
         camera = soc.get('camera')
         if camera:
             out += ['\t\t.camera = {',
@@ -1147,8 +1205,8 @@ def table_text(socs, boards):
         if touch:
             pins, clocks = touch['bus_pins'], touch['clocks']
             straps = touch.get('vendor_pins', [-1, -1])
-            supplies = f'.io_supply = {c_string(touch["io_supply"])}' + (
-                f', .analog_supply = {c_string(touch["analog_supply"])}' if 'analog_supply' in touch else '')
+            named = [f'.{key} = {c_string(touch[key])}' for key in ('io_supply', 'analog_supply') if key in touch]
+            supplies = ', '.join(named) if named else '.io_supply = NULL, .analog_supply = NULL'
             out += [
                 '\t\t.touch = {',
                 f'\t\t\t.serial_engine = {touch["serial_engine"]:#010x},',
@@ -1157,6 +1215,7 @@ def table_text(socs, boards):
                 f'\t\t\t.data_in = {pins[0]}, .data_out = {pins[1]}, .clock = {pins[2]}, .chip_select = {pins[3]},',
                 f'\t\t\t.interrupt = {touch["interrupt"]}, .reset = {touch["reset"]},',
                 f'\t\t\t.analog_enable = {touch.get("analog_enable", -1)}, .vendor_pin = {{ {straps[0]}, {straps[1]} }},',
+                f'\t\t\t.io_enable = {touch.get("io_enable", -1)}, .spi_hz = {touch.get("spi_hz", 0):#x},',
                 f'\t\t\t{supplies},',
                 f'\t\t\t.max_x = {touch.get("coordinates", [0, 0])[0]}, .max_y = {touch.get("coordinates", [0, 0])[1]},',
                 '\t\t},',

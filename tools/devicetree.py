@@ -369,7 +369,8 @@ def from_dts(text, panel=None):
             soc.setdefault('clocks', {})['dispcc'] = unit_address(node)
         if any(re.fullmatch(r'qcom,.*-gcc(-.*)?|qcom,gcc-.*', c) for c in compatible) and unit_address(node):
             soc.setdefault('clocks', {})['gcc'] = unit_address(node)
-        if any(re.fullmatch(r'qcom,.*-pinctrl|qcom,.*-tlmm', c) for c in compatible) and 'gpio-controller' in node.props:
+        if any(re.fullmatch(r'qcom,.*-pinctrl|qcom,.*-tlmm', c) for c in compatible) and 'gpio-controller' in node.props \
+                and not any('lpi' in c or 'cdc' in c for c in compatible):
             reg = cells(node.props.get('reg'))
             tiles = [name for name in strings(node.props.get('reg-names')) if name in ('north', 'south', 'east', 'west', 'center')]
             if tiles:
@@ -422,10 +423,11 @@ def from_dts(text, panel=None):
                 if len(reset) >= 2 and len(wakes) >= 2:
                     touch = board.setdefault('touch', {})
                     touch['reset'], touch['interrupt'] = reset[-2], wakes[-2]
-                    # the range of its coordinates: Goodix's two properties, or FocalTech's corners
-                    size = cells(node.props.get('goodix,panel-max-x')) + cells(node.props.get('goodix,panel-max-y'))
+                    # the range of its coordinates: the matched vendor's properties, Goodix's two or FocalTech's corners
+                    goodix_size = cells(node.props.get('goodix,panel-max-x')) + cells(node.props.get('goodix,panel-max-y'))
                     corners = cells(node.props.get('focaltech,display-coords'))
-                    size = size if len(size) == 2 else corners[2:4] if len(corners) == 4 else []
+                    focaltech_size = corners[2:4] if len(corners) == 4 else []
+                    size = (focaltech_size or goodix_size) if vendor == 'focaltech' else (goodix_size if len(goodix_size) == 2 else focaltech_size)
                     if len(size) == 2 and all(size):
                         touch['coordinates'] = size
                     bus = node.parent

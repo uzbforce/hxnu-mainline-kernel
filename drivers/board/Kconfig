@@ -184,13 +184,14 @@ config TOUCH_GOODIX
 	  FocalTech's FTS 5.x for the variant the straps name.
 
 config TOUCH_FTS
-	bool "FocalTech FT3658U touch screen on SPI"
+	bool "FocalTech FT3658U/FT3683G touch screen on SPI"
 	default y
 	select QCOM_GENI
 	select QCOM_TLMM
 	select QCOM_RPMH
 	help
-	  A FocalTech FT3658U on a serial engine as SPI (board/fts.c, the board's "touch-ft3658u").
+	  A FocalTech FT3658U or FT3683G on a serial engine as SPI (board/fts.c, the board's "touch-ft3658u" or
+	  "touch-ft3683g").
 
 config TOUCH_FT5X06
 	bool "FocalTech FT5x06-family touch screens on I2C"

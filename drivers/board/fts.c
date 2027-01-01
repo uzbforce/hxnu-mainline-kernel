@@ -1,21 +1,22 @@
 /*
- * A FocalTech FT3658U touch screen on SPI (Android's fts_ts, running chip ID 0x5652).
+ * A FocalTech FT3658U or FT3683G touch screen on SPI (Android's fts_ts; chip IDs 0x5652 and 0x5572).
  * Written from: OKX sm8350-kernel-OKX 08bbb0c150ea, renoir-sm7350.dtsi,
  * shima-qupv3.dtsi, pinctrl-shima.c and gcc-shima.c. Protocol facts:
  * focaltech_3658u/focaltech_spi.c and focaltech_core.{c,h}.
  * GENI/RPMh FIFO transport is adapted from this project's board/goodix.c.
- * Only with touchscreen=1 on a board that lists "touch-ft3658u"; which serial engine, clocks, pins
- * and supplies is the board file's touch { } (the numbers named in comments are the first phone's).
+ * Only with touchscreen=1 on a board that lists "touch-ft3658u" or "touch-ft3683g"; which serial engine, clocks,
+ * pins and supplies is the board file's touch { } (the numbers named in comments are the first phone's).
  * touchscreen=-1 only looks: the clocks' and pins' state as the firmware left them, in the log, and
  * nothing powered, configured or sent.
  * No firmware flashing or bootloader
- * commands; the chip must boot its installed application firmware (0x5652).
+ * commands; the chip must boot its installed application firmware.
  * Polling replaces Linux IRQ delivery; Linux IRQ283 is not a GIC interrupt ID.
  * The panel's size is the board's touch { } coordinates, 1080 x 2400 (the first phone's) where it says none.
  *
  * When bring-up fails, when the polling gives up, and at the run's end (and on a panic's way out) the controller is
- * powered off as far as this driver powered it: held in reset, the votes for its analog and then its I/O supply
- * withdrawn, the clock votes this driver added (only those) dropped, and its pins configured as bring-up found them.
+ * powered off as far as this driver powered it: held in reset, its analog and then its I/O supply switched off (a
+ * GPIO low, or its RPMh vote withdrawn), the clock votes this driver added (only those) dropped, and its pins
+ * configured as bring-up found them.
  */
 #include <kern/clock.h>
 #include <kern/thread.h>
@@ -73,7 +74,9 @@ fts_sleep_ms(uint32_t ms)
 /* ---- pins (TLMM) ------------------------------------------------------------------------------- */
 
 #define TLMM_PHYS               (hakios_board()->pins.tlmm)     /* the SoC file's pins { } */
+#define TLMM_SPAN               (hakios_tlmm_span(hakios_board()))      /* its one block, or all of its tiles */
 #define HAKIOS_TLMM             tlmm
+#define HAKIOS_TLMM_PIN(n)      (tlmm + hakios_tlmm_offset(hakios_board(), (unsigned)(n)))
 #include "tlmm.h"                    /* a pin's two registers, and the four things done with them */
 
 /* Which pins, which serial engine and which of its clocks: the board file's touch { } (board/board.h). */
@@ -84,6 +87,8 @@ fts_sleep_ms(uint32_t ms)
 #define PIN_CS                  ((unsigned)WIRED->chip_select)
 #define PIN_INT                 ((unsigned)WIRED->interrupt)    /* low = the chip has a report */
 #define PIN_RESET               ((unsigned)WIRED->reset)        /* low = in reset */
+#define PIN_IO_ENABLE           ((int)WIRED->io_enable) /* high = the chip's I/O supply is on, -1: an RPMh rail */
+#define PIN_ANALOG_ENABLE       ((int)WIRED->analog_enable)     /* high = the chip's analog supply is on, -1: an RPMh rail */
 #define PIN_FUNCTION_SPI        1       /* the serial engine's function on its pins */
 
 /* ---- the I/O supply (RPMh) ----------------------------------------------------------------------- */
@@ -151,35 +156,62 @@ rpmh_write(const uint32_t *address, const uint32_t *data, unsigned count)
 /* each supply's RPMh address once it has been asked for, whether the request went through or not; 0: not asked */
 static uint32_t io_supply_at, analog_supply_at;
 
-/* The board's two regulators (hakios: L2C = I/O at 1.8 V, L7C = analog at 3.3 V). */
+/*
+ * A supply is switched by its GPIO when the board names one; else by its RPMh regulator when it names that
+ * (hakios: L2C = I/O at 1.8 V, L7C = analog at 3.3 V).
+ */
 static bool
-supply_on(const char *name, uint32_t millivolts, uint32_t *asked)
+rail_on(const char *what, int16_t pin, const char *name, uint32_t millivolts, uint32_t *asked)
 {
-    uint32_t base = rpmh_address(name);
-    uint32_t address[3] = { base + VRM_VOLTAGE, base + VRM_ENABLE, base + VRM_MODE };
-    uint32_t data[3] = { millivolts, 1, VRM_MODE_LDO_HPM };
+    uint32_t base, address[3], data[3];
 
+    if (pin >= 0) {
+        gpio_output((unsigned)pin, true, PULL_NONE, 2);
+        printf("fts: %s supply on gpio%u\n", what, (unsigned)pin);
+        return true;
+    }
+    base = rpmh_address(name);
     if (base == 0 || (base >> 16 & 0xf) != 4) {
         printf("fts: no RPMh regulator %s (address %#x)\n", name, base);
         return false;
     }
     printf("fts: regulator %s at %#x: %u mV\n", name, base, millivolts);
     *asked = base;
+    address[0] = base + VRM_VOLTAGE;
+    address[1] = base + VRM_ENABLE;
+    address[2] = base + VRM_MODE;
+    data[0] = millivolts;
+    data[1] = 1;
+    data[2] = VRM_MODE_LDO_HPM;
     return rpmh_write(address, data, 3);
 }
 
 /* this driver's vote for a supply withdrawn, if it voted (only the enable, as board/bt_uart.c does: another may want it on) */
 static void
-supply_off(const char *name, uint32_t *asked)
+rail_off(const char *what, int16_t pin, const char *name, uint32_t *asked)
 {
-    uint32_t address = *asked + VRM_ENABLE, off = 0;
+    uint32_t address, off = 0;
 
+    if (pin >= 0) {
+        gpio_output((unsigned)pin, false, PULL_NONE, 2);
+        printf("fts: %s supply off gpio%u\n", what, (unsigned)pin);
+        return;
+    }
     if (*asked == 0) {
         return;
     }
+    address = *asked + VRM_ENABLE;
     *asked = 0;
     printf("fts: regulator %s: vote withdrawn\n", name);
     (void)rpmh_write(&address, &off, 1);
+}
+
+/* whether either supply is an RPMh regulator rather than a GPIO-switched rail */
+static bool
+wired_uses_rpmh(void)
+{
+    return (WIRED->io_enable < 0 && WIRED->io_supply != NULL) ||
+        (WIRED->analog_enable < 0 && WIRED->analog_supply != NULL);
 }
 
 /* ---- clocks (GCC) -------------------------------------------------------------------------------- */
@@ -286,11 +318,12 @@ clocks_on(uint32_t target_hz)
  * GPIO mode-0 fallback when boot firmware leaves GENI restricted to GPI DMA. Which data pin is which is the board's
  * (bus-pins: data in, the chip's MISO, then data out): the chip's output is only read, never driven against.
  */
-#define bitbang_in              PIN_DATA0
-#define bitbang_out             PIN_DATA1
+static unsigned bitbang_in, bitbang_out;
 static void
 fts_bitbang_init(void)
 {
+    bitbang_in = PIN_DATA0;
+    bitbang_out = PIN_DATA1;
     gpio_output(PIN_CS, true, PULL_NONE, 2);
     gpio_output(PIN_CLK, false, PULL_NONE, 2);
     gpio_output(bitbang_out, false, PULL_NONE, 2);
@@ -324,6 +357,8 @@ static bool (*spi_transfer)(const uint8_t *, uint8_t *, uint32_t) = geni_transfe
 static uint8_t fts_tx[FTS_SPI_BYTES], fts_rx[FTS_SPI_BYTES];
 static uint32_t flip, spi_hz = 12000000, trace;
 static uint32_t panel_x = FTS_MAX_X, panel_y = FTS_MAX_Y;      /* the largest coordinates: the board's, or the first phone's */
+static uint32_t report_max_x = FTS_MAX_X, report_max_y = FTS_MAX_Y;    /* the raw report coordinate range (1/16 px on pv2) */
+static bool chip_ft3683g;
 static struct { bool down; uint32_t x, y; } contact[FTS_CONTACTS];
 static struct { uint32_t polls, reports, bad, transfers_failed, positions; } seen;
 
@@ -376,8 +411,8 @@ fts_report(const struct fts_frame *frame)
             }
             continue;
         }
-        uint32_t x = (uint32_t)frame->x[id] * 65535 / panel_x;
-        uint32_t y = (uint32_t)frame->y[id] * 65535 / panel_y;
+        uint32_t x = (uint32_t)((uint64_t)frame->x[id] * 65535 / report_max_x);
+        uint32_t y = (uint32_t)((uint64_t)frame->y[id] * 65535 / report_max_y);
         if (flip & 1) { x = 65535 - x; }
         if (flip & 2) { y = 65535 - y; }
         if (!contact[id].down) {
@@ -416,7 +451,10 @@ fts_probe(void)
 {
     uint8_t high = 0, low = 0, version = 0, mode = 0xff;
     for (unsigned attempt = 0; attempt < 10 && !__atomic_load_n(&leaving, __ATOMIC_SEQ_CST); attempt++) {
-        if (fts_read(0xa3, &high, 1) && fts_read(0x9f, &low, 1) && high == 0x56 && low == 0x52) {
+        bool ft3683g = false;
+
+        if (fts_read(0xa3, &high, 1) && fts_read(0x9f, &low, 1) &&
+            ((ft3683g = high == 0x55 && low == 0x72) || (high == 0x56 && low == 0x52))) {
             if (!fts_read(0x00, &mode, 1)) {
                 /* (one read that failed is not the chip's mode: asked again as the ID was) */
                 fts_sleep_ms(100);
@@ -427,14 +465,19 @@ fts_probe(void)
                 return false;
             }
             if (fts_read(0xa6, &version, 1)) {
-                printf("fts: FT3658U ID 0x%02x%02x, firmware %#x, SPI mode 0, %u Hz requested\n",
-                    high, low, version, spi_hz);
+                printf("fts: %s ID 0x%02x%02x, firmware %#x, SPI mode 0, %u Hz requested\n",
+                    ft3683g ? "FT3683G" : "FT3658U", high, low, version, spi_hz);
+            }
+            chip_ft3683g = ft3683g;
+            if (chip_ft3683g) {
+                report_max_x = (panel_x << 4) | 0xf;
+                report_max_y = (panel_y << 4) | 0xf;
             }
             return true;
         }
         fts_sleep_ms(100);
     }
-    printf("fts: no application ID 0x5652 (last 0x%02x%02x); no firmware is flashed\n", high, low);
+    printf("fts: no application ID 0x5652 or 0x5572 (last 0x%02x%02x); no firmware is flashed\n", high, low);
     return false;
 }
 
@@ -474,8 +517,8 @@ fts_power_off(void)
         return;                         /* (nothing was touched, or it has been done already) */
     }
     gpio_output(PIN_RESET, false, PULL_UP, 8);
-    supply_off(WIRED->analog_supply, &analog_supply_at);
-    supply_off(WIRED->io_supply, &io_supply_at);
+    rail_off("analog", WIRED->analog_enable, WIRED->analog_supply, &analog_supply_at);
+    rail_off("io", WIRED->io_enable, WIRED->io_supply, &io_supply_at);
     (void)hakios_cc_undo(&gcc_journal);
     for (unsigned i = 0; i < PINS; i++) {
         if (pin_number[i] != PIN_RESET) {
@@ -490,15 +533,14 @@ fts_power_off(void)
 static bool
 fts_bring_up(void)
 {
-    printf("fts: serial engine at %#x; reset gpio%u, IRQ gpio%u; supplies %s and %s\n", WIRED->serial_engine, PIN_RESET, PIN_INT,
-        WIRED->io_supply, WIRED->analog_supply);
+    printf("fts: serial engine at %#x; reset gpio%u, IRQ gpio%u\n", WIRED->serial_engine, PIN_RESET, PIN_INT);
     pins_record();
     gpio_output(PIN_RESET, false, PULL_UP, 8);
     gpio_configure(PIN_INT, 0, PULL_UP, 8, false);
     fts_sleep_ms(1);
-    if (!supply_on(WIRED->io_supply, 1800, &io_supply_at)) { return false; }
+    if (!rail_on("io", WIRED->io_enable, WIRED->io_supply, 1800, &io_supply_at)) { return false; }
     fts_sleep_ms(1);
-    if (!supply_on(WIRED->analog_supply, 3300, &analog_supply_at)) { return false; }
+    if (!rail_on("analog", WIRED->analog_enable, WIRED->analog_supply, 3300, &analog_supply_at)) { return false; }
     fts_sleep_ms(15);
     const char *problem = "SPI clocks unavailable";
     if (clocks_on(spi_hz)) {
@@ -545,6 +587,14 @@ fts_look(void)
         rd(GCC_QUP_S_AHB_CBCR), rd(GCC_SE_CBCR), rd(GCC_SE_CFG), rd(GCC_SE_DFSR), rd(GPIO_CFG(PIN_CS)), rd(GPIO_CFG(PIN_CLK)),
         rd(GPIO_CFG(PIN_DATA0)), rd(GPIO_CFG(PIN_DATA1)), rd(GPIO_CFG(PIN_RESET)), rd(GPIO_IO(PIN_RESET)),
         rd(GPIO_CFG(PIN_INT)), rd(GPIO_IO(PIN_INT)));
+    if (WIRED->io_enable >= 0) {
+        printf("fts: iovdd supply pin gpio%d: cfg %#x, level %#x\n", PIN_IO_ENABLE, rd(GPIO_CFG(PIN_IO_ENABLE)),
+            rd(GPIO_IO(PIN_IO_ENABLE)));
+    }
+    if (WIRED->analog_enable >= 0) {
+        printf("fts: avdd supply pin gpio%d: cfg %#x, level %#x\n", PIN_ANALOG_ENABLE, rd(GPIO_CFG(PIN_ANALOG_ENABLE)),
+            rd(GPIO_IO(PIN_ANALOG_ENABLE)));
+    }
     printf("fts: touchscreen=-1: nothing powered, configured or sent\n");
 }
 
@@ -592,8 +642,9 @@ fts_heard(uint64_t now)
 static bool
 fts_poll(unsigned tick)
 {
-    uint8_t report[FTS_REPORT_BYTES];
+    uint8_t report[FTS_PV2_REPORT_BYTES];
     struct fts_frame frame;
+    uint32_t report_bytes = chip_ft3683g ? FTS_PV2_REPORT_BYTES : FTS_REPORT_BYTES;
     /* Falling-edge IRQ can be a brief pulse: read periodically even if GPIO is high. */
     bool pending = !gpio_get(PIN_INT), active = false;
     for (unsigned id = 0; id < FTS_CONTACTS; id++) { active |= contact[id].down; }
@@ -601,16 +652,18 @@ fts_poll(unsigned tick)
         return true;
     }
     seen.polls++;
-    bool read_ok = fts_read(0x01, report, sizeof(report));
+    bool read_ok = fts_read(0x01, report, report_bytes);
     uint64_t now = now_us();
     /* This chip returns a CRC-valid all-ff frame while idle. Android reads
      * only on IRQ; our periodic fallback must not reset an idle controller.
      * (With a finger down it is decoded below: no finger, its lift posted.) */
-    if (read_ok && !pending && !active && fts_report_empty(report, sizeof(report))) {
+    if (read_ok && !pending && !active && fts_report_empty(report, report_bytes)) {
         fts_heard(now);
         return true;
     }
-    if (read_ok && fts_decode(report, sizeof(report), panel_x, panel_y, &frame)) {
+    bool decoded = chip_ft3683g ? fts_decode_pv2(report, report_bytes, panel_x, panel_y, &frame)
+                               : fts_decode(report, report_bytes, panel_x, panel_y, &frame);
+    if (read_ok && decoded) {
         fts_heard(now);
         seen.reports++;
         fts_report(&frame);
@@ -651,7 +704,7 @@ fts_poll(unsigned tick)
 static void
 fts_thread(__unused void *parameter, __unused wait_result_t result)
 {
-    tlmm = ml_io_map(TLMM_PHYS, TLMM_SIZE);
+    tlmm = ml_io_map(TLMM_PHYS, TLMM_SPAN);
     gcc = ml_io_map(GCC_PHYS, GCC_SIZE);
     if (looking_only) {
         if (tlmm && gcc) { fts_look(); }
@@ -659,13 +712,15 @@ fts_thread(__unused void *parameter, __unused wait_result_t result)
         return;
     }
     se = ml_io_map(SE_PHYS, SE_SIZE);
-    rsc = ml_io_map(RSC_PHYS, RSC_SIZE);
-    cmd_db = ml_io_map_wcomb(CMD_DB_PHYS, CMD_DB_SIZE);
+    if (wired_uses_rpmh()) {
+        rsc = ml_io_map(RSC_PHYS, RSC_SIZE);
+        cmd_db = ml_io_map_wcomb(CMD_DB_PHYS, CMD_DB_SIZE);
+    }
     if (!fts_begin()) {
         thread_terminate(current_thread());
         return;
     }
-    if (!tlmm || !gcc || !se || !rsc || !cmd_db || !fts_bring_up()) {
+    if (!tlmm || !gcc || !se || (wired_uses_rpmh() && (!rsc || !cmd_db)) || !fts_bring_up()) {
         printf("fts: touchscreen unavailable\n");
         fts_power_off();
         fts_done();
@@ -698,18 +753,26 @@ hakios_fts_init(void)
     /* boot-arg touchscreen=1: the controller started, its touches posted to /dev/hakios-touch; -1: only looked at */
     if (!PE_parse_boot_argn("touchscreen", &enabled, sizeof(enabled)) || !enabled) { return; }
     looking_only = enabled == -1;
-    /* (called only on a board that lists "touch-ft3658u": bsd/dev/board/drivers.c) */
-    if (hakios_board()->pins.tlmm == 0 || hakios_board()->clocks.gcc == 0 || hakios_board()->rpmh.cmd_db == 0) {
-        printf("fts: disabled: the SoC file does not say where the pins, the clock controller and RPMh are (pins { }, clocks { }, rpmh { })\n");
+    /* (called only on a board that lists "touch-ft3658u" or "touch-ft3683g": bsd/dev/board/drivers.c) */
+    if (hakios_board() == NULL || hakios_board()->pins.tlmm == 0 || hakios_board()->clocks.gcc == 0) {
+        printf("fts: disabled: the SoC file does not say where the pins and the clock controller are (pins { }, clocks { })\n");
         return;
     }
-    if (WIRED->serial_engine == 0 || WIRED->io_supply == NULL || WIRED->analog_supply == NULL) {
-        printf("fts: disabled: the board file does not say how the controller is wired (touch { }, with analog_supply)\n");
+    if (wired_uses_rpmh() && (hakios_board()->rpmh.cmd_db == 0 || hakios_board()->rpmh.rsc == 0)) {
+        printf("fts: disabled: the SoC file does not say where RPMh is for the named supply (rpmh { })\n");
+        return;
+    }
+    if (WIRED->serial_engine == 0 ||
+        (WIRED->io_enable < 0 && WIRED->io_supply == NULL) ||
+        (WIRED->analog_enable < 0 && WIRED->analog_supply == NULL)) {
+        printf("fts: disabled: the board file does not say how the controller is wired (touch { }, with its supplies)\n");
         return;
     }
     /* (a report carries 12 bits of a coordinate: a panel larger than that is one the board file has wrong) */
     panel_x = WIRED->max_x != 0 ? WIRED->max_x : FTS_MAX_X;
     panel_y = WIRED->max_y != 0 ? WIRED->max_y : FTS_MAX_Y;
+    report_max_x = panel_x;
+    report_max_y = panel_y;
     if (panel_x > FTS_COORDINATE_MAX || panel_y > FTS_COORDINATE_MAX) {
         printf("fts: disabled: touch { } coordinates %u x %u are more than a report can say (%u)\n", panel_x, panel_y,
             FTS_COORDINATE_MAX);
@@ -720,11 +783,13 @@ hakios_fts_init(void)
      * fts_trace=1: the first 40 touches' positions as the controller gives them, in the log.
      * fts_spi_hz=N: the SPI clock, 1 to 12 MHz (default 12 MHz).
      */
+    spi_hz = WIRED->spi_hz != 0 ? WIRED->spi_hz : 12000000;
     PE_parse_boot_argn("touch_flip", &flip, sizeof(flip));
     PE_parse_boot_argn("fts_trace", &trace, sizeof(trace));
     PE_parse_boot_argn("fts_spi_hz", &spi_hz, sizeof(spi_hz));
-    if (spi_hz < 1000000 || spi_hz > 12000000) {
-        printf("fts: invalid fts_spi_hz=%u (allowed 1..12 MHz)\n", spi_hz);
+    if (spi_hz < 1000000 || spi_hz > (WIRED->spi_hz != 0 ? WIRED->spi_hz : 12000000)) {
+        printf("fts: invalid fts_spi_hz=%u (allowed 1..%u Hz)\n", spi_hz,
+            WIRED->spi_hz != 0 ? WIRED->spi_hz : 12000000);
         return;
     }
     if (kernel_thread_start(fts_thread, NULL, &thread) == KERN_SUCCESS) {

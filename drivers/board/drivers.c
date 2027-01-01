@@ -42,11 +42,13 @@ touch_controller_init(void)
 {
 	int32_t asked = 0;
 
-	if (hakios_board_has(HAKIOS_HAS_TOUCH_FT3658U)) {
+	if (hakios_board_has(HAKIOS_HAS_TOUCH_FT3658U) || hakios_board_has(HAKIOS_HAS_TOUCH_FT3683G)) {
+		const char *chip = hakios_board_has(HAKIOS_HAS_TOUCH_FT3683G) ? "FT3683G" : "FT3658U";
+
 		if (CONFIG_TOUCH_FTS) {
 			hakios_fts_init();
 		} else {
-			hakios_say("touch: this board's FocalTech FT3658U has no driver in this kernel (CONFIG_TOUCH_FTS)\n");
+			hakios_say("touch: this board's FocalTech %s has no driver in this kernel (CONFIG_TOUCH_FTS)\n", chip);
 		}
 	} else if (hakios_board_has(HAKIOS_HAS_TOUCH_FT5X06)) {
 		if (CONFIG_TOUCH_FT5X06) {

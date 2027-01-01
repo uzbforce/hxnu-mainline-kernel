@@ -10,6 +10,12 @@
  *   #define HAKIOS_TLMM tlmm
  *   #include "tlmm.h"
  *
+ * A pin controller in tiles adds each tile's offset from the board's pins { tiles } to a pin's registers:
+ *
+ *   #define HAKIOS_TLMM_PIN(n) (tlmm + hakios_tlmm_offset(hakios_board(), (unsigned)(n)))
+ *
+ * and maps `hakios_tlmm_span(hakios_board())` bytes from the controller's base instead of TLMM_SIZE.
+ *
  * Register layout: Linux drivers/pinctrl/qcom/pinctrl-msm.c.
  */
 #ifndef HAKIOS_TLMM_H
@@ -19,9 +25,14 @@
 #error "say where the pins are mapped: #define HAKIOS_TLMM before including board/tlmm.h"
 #endif
 
+/* where a pin's registers are: the base of one block, or of its tile */
+#ifndef HAKIOS_TLMM_PIN
+#define HAKIOS_TLMM_PIN(n)      (HAKIOS_TLMM)
+#endif
+
 #define TLMM_SIZE               0x100000UL      /* 256 pins of 0x1000 each */
-#define GPIO_CFG(n)             ((HAKIOS_TLMM) + 0x1000UL * (n))        /* [1:0] pull, [5:2] function, [8:6] drive, [9] output */
-#define GPIO_IO(n)              ((HAKIOS_TLMM) + 0x1000UL * (n) + 4)    /* bit 0 in, bit 1 out */
+#define GPIO_CFG(n)             (HAKIOS_TLMM_PIN(n) + 0x1000UL * (n))   /* [1:0] pull, [5:2] function, [8:6] drive, [9] output */
+#define GPIO_IO(n)              (HAKIOS_TLMM_PIN(n) + 0x1000UL * (n) + 4) /* bit 0 in, bit 1 out */
 #define PULL_NONE               0
 #define PULL_DOWN               1
 #define PULL_KEEPER             2
@@ -32,11 +43,21 @@
 #define CFG_DRIVE_MA(ma)        ((uint32_t)((ma) / 2 - 1) << 6)
 #define CFG_OUTPUT              (1u << 9)
 
-/* `function' 0 is a plain GPIO, the others are the SoC's own uses of the pin; `ma' the drive strength, 2 to 16 in twos */
+/*
+ * `function' 0 is a plain GPIO, the others are the SoC's own uses of the pin; `ma' the drive strength, 2 to 16 in twos.
+ * Some pin controllers (khaje) add EGPIO_PRESENT in bit 11 and need EGPIO_ENABLE in bit 12 set when it is present;
+ * pinctrl-msm's msm_pinmux_set_mux does the same. The other upper bits are left as they were.
+ */
 static inline void __attribute__((unused))
 gpio_configure(unsigned pin, unsigned function, unsigned pull, unsigned ma, bool output)
 {
-	wr(GPIO_CFG(pin), pull | CFG_FUNCTION(function) | CFG_DRIVE_MA(ma) | (output ? CFG_OUTPUT : 0));
+	uint32_t cfg = rd(GPIO_CFG(pin));
+	uint32_t value = (cfg & ~0x3ffu) | pull | CFG_FUNCTION(function) | CFG_DRIVE_MA(ma) | (output ? CFG_OUTPUT : 0);
+
+	if (cfg & (1u << 11)) {
+		value |= 1u << 12;
+	}
+	wr(GPIO_CFG(pin), value);
 }
 
 static inline void __attribute__((unused))

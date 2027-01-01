@@ -348,7 +348,7 @@ static void
 another_id(void)
 {
 	running_firmware(0x00, 0x56, 0x53);
-	CHECK(!fts_probe() && logged("fts: no application ID 0x5652 (last 0x5653)"), "said: %s", log_text);
+	CHECK(!fts_probe() && logged("fts: no application ID 0x5652 or 0x5572 (last 0x5653)"), "said: %s", log_text);
 	running_firmware(0x00, 0x57, 0x52);
 	CHECK(!fts_probe() && logged("(last 0x5752)"), "said: %s", log_text);
 }

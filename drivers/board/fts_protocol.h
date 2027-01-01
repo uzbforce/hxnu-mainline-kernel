@@ -1,5 +1,7 @@
-/* FT3658U application protocol, independent of the Qualcomm transport.
- * Layout/CRC verified against OKX focaltech_3658u at 08bbb0c150ea.
+/* FocalTech FTS application protocol, independent of the Qualcomm transport.
+ * FT3658U layout/CRC verified against OKX focaltech_3658u at 08bbb0c150ea. FT3683G uses the vendor "pv2"
+ * report layout (firmware's report[1] high nibble 2): 4-byte header and 8-byte touch records whose 16-bit
+ * coordinates are in 1/16 pixel units (ft3683g_spi.ko's fts_input_report_touch_pv2).
  * The read begins at register 0x01; the vendor buffer's command byte is absent.
  */
 #ifndef RENOIR_FTS_PROTOCOL_H
@@ -7,8 +9,11 @@
 
 #define FTS_CONTACTS 10
 #define FTS_REPORT_BYTES (2 + 6 * FTS_CONTACTS)
+#define FTS_PV2_HEADER 4
+#define FTS_PV2_POINT_BYTES 8
+#define FTS_PV2_REPORT_BYTES (FTS_PV2_HEADER + FTS_PV2_POINT_BYTES * FTS_CONTACTS)
 #define FTS_READ_PREFIX 7
-#define FTS_MAX_DATA FTS_REPORT_BYTES
+#define FTS_MAX_DATA FTS_PV2_REPORT_BYTES
 #define FTS_SPI_BYTES (FTS_READ_PREFIX + FTS_MAX_DATA + 2)
 #define FTS_MAX_X 1080               /* the first phone's panel: a board's touch { } coordinates say another's */
 #define FTS_MAX_Y 2400
@@ -22,7 +27,7 @@ struct fts_frame {
 static bool
 fts_report_empty(const uint8_t *data, uint32_t length)
 {
-	if (length != FTS_REPORT_BYTES) { return false; }
+	if (length != FTS_REPORT_BYTES && length != FTS_PV2_REPORT_BYTES) { return false; }
 	for (uint32_t i = 0; i < length; i++) {
 		if (data[i] != 0xff) { return false; }
 	}
@@ -82,6 +87,45 @@ fts_decode(const uint8_t *data, uint32_t length, uint32_t max_x, uint32_t max_y,
 	}
 	if (active != count) {
 		return false;
+	}
+	*frame = result;
+	return true;
+}
+
+/* FT3683G pv2 frame: 4-byte header, then `count' 8-byte records; coordinates are 16-bit 1/16 pixels. */
+static bool
+fts_decode_pv2(const uint8_t *data, uint32_t length, uint32_t max_x, uint32_t max_y, struct fts_frame *frame)
+{
+	struct fts_frame result = { 0 };
+	uint16_t ids = 0;
+	unsigned count;
+
+	if (length != FTS_PV2_REPORT_BYTES) {
+		return false;
+	}
+	count = data[1] & 0xf;
+	if (count > FTS_CONTACTS || ((data[1] >> 4) != 2 && count != 0)) {
+		return false;
+	}
+	const uint32_t max_raw_x = (max_x << 4) | 0xf, max_raw_y = (max_y << 4) | 0xf;
+	for (unsigned i = 0; i < count; i++) {
+		const uint8_t *point = data + FTS_PV2_HEADER + FTS_PV2_POINT_BYTES * i;
+		unsigned id = point[2] >> 4, event = point[0] >> 6;
+		if (id >= FTS_CONTACTS || (ids & (1u << id)) || event == 3) {
+			return false;
+		}
+		ids |= (uint16_t)(1u << id);
+		if (event == 1) {
+			continue;
+		}
+		uint32_t x = ((uint32_t)(point[0] & 0xf) << 12) | ((uint32_t)point[1] << 4) | (point[4] >> 4);
+		uint32_t y = ((uint32_t)(point[2] & 0xf) << 12) | ((uint32_t)point[3] << 4) | (point[4] & 0xf);
+		if (x > max_raw_x || y > max_raw_y) {
+			return false;
+		}
+		result.x[id] = (uint16_t)x;
+		result.y[id] = (uint16_t)y;
+		result.active |= (uint16_t)(1u << id);
 	}
 	*frame = result;
 	return true;
