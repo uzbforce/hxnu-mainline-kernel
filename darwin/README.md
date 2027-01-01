@@ -57,7 +57,7 @@ checks their types, and leaves alone what is not as it expects.
 
 | File | What it does | Needs |
 | --- | --- | --- |
-| `unpack.sh` | Unpacks an IPSW into `IOS`: the system volume and both cryptexes (encrypted images opened with `ipsw fw aea`), LZBITMAP files expanded, links 7z leaves empty made again, `var.skel`, the decoded device tree. | unzip, 7-Zip 23 or newer, `ipsw`, a C compiler. |
+| `unpack.sh` | Unpacks an IPSW into `IOS`: the system volume and both cryptexes (encrypted images opened with `ipsw fw aea`), LZBITMAP files expanded, links 7z leaves empty made again, `var.skel`, the decoded device tree (read by `mkidentity.py`, no `ipsw` needed for an unencrypted IPSW such as 16.5). | unzip, 7-Zip 23 or newer, a C compiler; `ipsw` only for encrypted `.aea` images. |
 | `fips26.py` | Puts the HMAC that corecrypto computes over its rewritten code in place of the stored one, so that the FIPS self test at boot passes; then `pacstrip resign`. The values in the file are Darwin 26.6.2's (23G90); another build's are given as arguments. | Python, `pacstrip` built beside it. Its input is the rewritten cache. |
 | `select-system.py` | Which files of the system volume an image takes (16.5's rules, applied to 26 and 27). | Python. |
 | `mkvarskel.py` | The template of `/private/var` with its owners and modes, from a `7z l -slt` listing of the system volume. | Python. Run by `unpack.sh`. |

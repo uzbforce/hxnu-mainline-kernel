@@ -31,7 +31,7 @@ IPSW=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
 OUT=${2:-$(dirname "$IPSW")}
 mkdir -p "$OUT"
 OUT=$(cd "$OUT" && pwd)
-for tool in unzip 7z ipsw cc python3; do
+for tool in unzip 7z cc python3; do
 	command -v $tool > /dev/null || { echo "unpack.sh: $tool is not installed" >&2; exit 1; }
 done
 WORK=$OUT/unpack.tmp
@@ -83,6 +83,7 @@ image() { # image PATH-IN-IPSW: the disk image out of the IPSW, decrypted, in WO
 	image=$WORK/$(basename "$1")
 	unzip -o -q -j "$IPSW" "$1" -d "$WORK" || return 1
 	if [ "${image%.aea}" != "$image" ]; then
+		command -v ipsw > /dev/null || { echo "unpack.sh: $1 is encrypted (.aea) and ipsw is not installed" >&2; return 1; }
 		(cd "$WORK" && ipsw fw aea "$image" -o "$WORK" > /dev/null 2>&1) || { echo "unpack.sh: ipsw could not decrypt $1" >&2; return 1; }
 		rm "$image"
 		image=${image%.aea}
@@ -150,7 +151,16 @@ while read -r name path; do
 	rootfs | cryptex/os | cryptex/app) unpack "$name" "$path" ;;
 	devicetree)
 		unzip -o -q -j "$IPSW" "$path" -d "$WORK"
-		ipsw img4 im4p extract "$WORK/$(basename "$path")" -o "$OUT/DeviceTree.bin" > /dev/null 2>&1
+		python3 - "$WORK/$(basename "$path")" "$OUT/DeviceTree.bin" "$HERE/../../arch/arm64/boot/mkidentity.py" <<-'PY' || { echo "unpack.sh: could not read the device tree: $path" >&2; exit 1; }
+		import importlib.util, sys
+		spec = importlib.util.spec_from_file_location('mkidentity', sys.argv[3])
+		module = importlib.util.module_from_spec(spec)
+		spec.loader.exec_module(module)
+		with open(sys.argv[1], 'rb') as f:
+		    data = module.unwrap(f.read())
+		with open(sys.argv[2], 'wb') as f:
+		    f.write(data)
+		PY
 		echo "unpack.sh: the device tree: $(basename "$path")" ;;
 	esac
 done < "$WORK/parts"
