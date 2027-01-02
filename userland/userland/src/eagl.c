@@ -3137,6 +3137,62 @@ my_glDrawArrays(void *context, GLenum mode, GLint first, GLsizei count)
 	}
 }
 
+/*
+ * CoreAnimation's renderer of the home screen and apps draws with the instanced entry points
+ * (the boot picture used glDrawArrays); without these, drawing() never begins a frame and
+ * frame_end() has no frame to count or time.
+ */
+static void
+my_glDrawArraysInstanced(void *context, GLenum mode, GLint first, GLsizei count, GLsizei primcount)
+{
+	struct eagl *e = context;
+
+	EAGL_ENTER(e, 0x17d8);
+	drawing(e);
+	e->draws++;
+	e->triangles += triangles_of(mode, count) * (primcount > 0 ? (unsigned)primcount : 1u);
+	if (eagl_tracing) {
+		eagl_trace("glDrawArraysInstancedEXT(%#x, %d, %d, %d)\n", mode, first, count, primcount);
+	}
+	glDrawArraysInstancedEXT(mode, first, count, primcount);
+	EAGL_LEAVE(e, 0x17d8);
+}
+
+static void
+my_glDrawElementsInstanced(void *context, GLenum mode, GLsizei count, GLenum type, const void *indices,
+    GLsizei primcount)
+{
+	struct eagl *e = context;
+
+	EAGL_ENTER(e, 0x17e0);
+	drawing(e);
+	e->draws++;
+	e->triangles += triangles_of(mode, count) * (primcount > 0 ? (unsigned)primcount : 1u);
+	if (eagl_tracing) {
+		eagl_trace("glDrawElementsInstancedEXT(%#x, %d, %#x, %p, %d)\n", mode, count, type, (const void *)indices,
+		    primcount);
+	}
+	glDrawElementsInstancedEXT(mode, count, type, indices, primcount);
+	EAGL_LEAVE(e, 0x17e0);
+}
+
+static void
+my_glDrawRangeElements(void *context, GLenum mode, GLuint start, GLuint end, GLsizei count, GLenum type,
+    const void *indices)
+{
+	struct eagl *e = context;
+
+	EAGL_ENTER(e, 0xcb0);
+	drawing(e);
+	e->draws++;
+	e->triangles += triangles_of(mode, count);
+	if (eagl_tracing) {
+		eagl_trace("glDrawRangeElements(%#x, %d, %d, %d, %#x, %p)\n", mode, start, end, count, type, (const void *)indices);
+	}
+	glDrawRangeElements(mode, start, end, count, type, indices);
+	EAGL_LEAVE(e, 0xcb0);
+}
+
 static void
 my_glDrawElements(void *context, GLenum mode, GLsizei count, GLenum type, const void *indices)
 {

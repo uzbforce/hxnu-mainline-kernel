@@ -372,20 +372,10 @@ if [ -d $DARWIN_FW/rootfs/usr/lib ]; then
 		if [ -n "$GL" ]; then
 			# the OpenGL ES library, and the table of functions that hands CoreAnimation's calls to it
 			# (Mesa says beside the library what it was built from: one from other patches is built again)
-			M=../xnu-deps/build/mesa/out
+			M=${XNUDEPS:-../xnu-deps}/build/mesa/out
 			[ "$(cat $M/built-from 2>/dev/null)" = "$(cat ../../components/metal/tools/mesa/*.patch ../../components/metal/tools/mesa/darwin-drm/* | sha256sum)" ] ||
 				../../components/metal/tools/mk-mesa.sh
-			# ... and the compiler library separately, because the hash above covers the PATCHES
-			# and the library is built from ../../components/metal/tools/mesa/air/, which they do not mention. Two boots
-			# of 22 October carried a libhakios-air.dylib three hours older than the driver beside
-			# it while rwa_render_shape had grown IN THE MIDDLE -- the image was the mismatch the
-			# contract warns about, and nothing in it said so. Silence is what made it expensive:
-			# the library is stripped, so the driver found the symbols it wanted and read a stride
-			# where a pixel format was.
-			[ "$(cat $M/built-from-air 2>/dev/null)" = "$(cat ../../components/metal/tools/mesa/air/* | sha256sum)" ] || {
-				echo "build.sh: ../../components/metal/tools/mesa/air/ has changed since libhakios-air.dylib was built"
-				AIR=1 ../../components/metal/tools/mk-mesa.sh
-			}
+			# (this tree has no Metal driver, so the AIR compiler library is not built)
 			./mkeagl.py src/eagl_slots.txt $M/gl.xml $M/exported-gl.txt src/eagl.c > obj/eagl_gen.h
 			$DYN -dynamiclib -install_name /hakios/lib/libhakios-gl.dylib -Iobj -framework CoreFoundation \
 				-framework IOKit -framework IOSurface -lobjc $M/libOSMesa.8.dylib -o obj/libhakios-gl.dylib \
@@ -504,7 +494,7 @@ if [ -d $DARWIN_FW/rootfs/usr/lib ]; then
 	[ -f obj/libhakios-air.dylib ] && cp obj/libhakios-air.dylib root/lib/
 	# Darwin 26: the Metal driver's compiler and its test program from Mesa 26
 	# (../../components/metal/tools/mk-mesa26.sh), which replace the Mesa 25 ones above when they have been built
-	M26=../xnu-deps/build/mesa26/out
+	M26=${XNUDEPS:-../xnu-deps}/build/mesa26/out
 	if [ -f $M26/libhakios-air.dylib ]; then
 		[ "$(cat $M26/built-from-air 2>/dev/null)" = "$(cat ../../components/metal/tools/mesa/air/* | shasum -a 256)" ] ||
 			echo "build.sh: WARNING: ../../components/metal/tools/mesa/air/ changed since $M26/libhakios-air.dylib was built (../../components/metal/tools/mk-mesa26.sh)"
@@ -618,6 +608,22 @@ PY
 	# the prefix with the root on the flash, downloads every package and index there, and without it each
 	# download ended in "No such file or directory"
 	printf 'd\t700\t501\t501\t/private/var/mobile/tmp\n' >> root/etc/var.skel
+	# The keybags this /private/var must start with: keybagd aborts without systembag.kb (it then
+	# asks for a reboot into recovery) and usermanagerd aborts without persona.kb. Both are plain
+	# binary plists, the ones a booted image had; the generic walk above does not list them because
+	# they are made here, after it, with the mode 600 and directory the data volume needs.
+	mkdir -p root/var/keybags
+	python3 - root/var/keybags/systembag.kb <<'PY'
+import plistlib, sys
+with open(sys.argv[1], 'wb') as f:
+    plistlib.dump({'KeyBagKeys': b'HAKI\x01', 'KeybagxART': b'\x01'}, f, fmt=plistlib.FMT_BINARY)
+PY
+	python3 - root/var/keybags/persona.kb <<'PY'
+import plistlib, sys
+with open(sys.argv[1], 'wb') as f:
+    plistlib.dump({'UsePersonaManifestVersion': 1, 'UsePersonaGenerationID': 1, 'UserPersonaDictionary': {}}, f, fmt=plistlib.FMT_BINARY)
+PY
+	printf 'd\t700\t0\t0\t/private/var/keybags\nf\t600\t0\t0\t/private/var/keybags/systembag.kb\t/var/keybags/systembag.kb\nf\t600\t0\t0\t/private/var/keybags/persona.kb\t/var/keybags/persona.kb\n' >> root/etc/var.skel
 	# A key of ours for root, when there is one: ssh/authorized_keys, never in the repository (like
 	# fw-*). dropbear from the package manager's prefix reads it and lets us in over the phone's
 	# Wi-Fi, which saves rebuilding an image for every question one wants to ask a running Darwin. It
@@ -747,6 +753,24 @@ mkdir -p root/empty root/xpc root/hal
 for f in extensions.plist extensions.plist.sig; do
 	[ -f $DARWIN_FW/rootfs/System/Library/xpc/$f ] && cp $DARWIN_FW/rootfs/System/Library/xpc/$f root/xpc/
 done
+# launchd's job cache at /System/Library/xpc/launchd.plist: launchd_cache_loader aborts without it
+# (and the boot panics), while Darwin's own list would start all of its daemons. Apple's cache with
+# its LaunchDaemons replaced by ours, the way darwin/tools/mkimage26.py writes it.
+python3 - "$DARWIN_FW/rootfs/System/Library/xpc/launchd.plist" root/LaunchDaemons root/xpc/launchd.plist <<'PY'
+import os, plistlib, sys
+src, jobs, out = sys.argv[1:4]
+with open(src, 'rb') as f:
+    cache = plistlib.load(f)
+daemons = {}
+for name in sorted(os.listdir(jobs)):
+    if name.endswith('.plist'):
+        with open(os.path.join(jobs, name), 'rb') as f:
+            daemons['/System/Library/LaunchDaemons/' + name] = plistlib.load(f)
+cache['LaunchDaemons'] = daemons
+with open(out, 'wb') as f:
+    plistlib.dump(cache, f, fmt=plistlib.FMT_BINARY)
+print(f'build.sh: launchd job cache with {len(daemons)} jobs')
+PY
 [ -d root/lib/HakiosAudio.driver ] && ln -s /hakios/lib/HakiosAudio.driver root/hal/HakiosAudio.driver
 # Darwin 26's dyld loads no arm64e code without a code signature ("missing code signature"), whatever
 # this kernel's AMFI would make of it: every Mach-O of ours that has none gets an ad-hoc one. One that
@@ -770,6 +794,32 @@ if [ "$ARCH" = arm64e ]; then
 		file -b "$f" | grep -q '^Mach-O' || continue
 		/usr/bin/codesign -v "$f" 2>/dev/null || /usr/bin/codesign -f -s - "$f" 2>/dev/null || echo "build.sh: could not sign $f"
 	done
+fi
+# iOS 16.5's launchd also refuses to exec a system job's program unless it is a platform binary
+# ("unexpected exec of non-platform binary: /hakios/sbin/init"); AMFI here takes an ad-hoc
+# signature (CS_ADHOC) for one. Sign every Mach-O in the small image ad hoc, keeping entitlements
+# already there (as darwin/userland/root26-darwin.sh does for Darwin 26).
+LDID=${LDID:-ldid}
+if command -v "$LDID" >/dev/null 2>&1; then
+	ent=$(mktemp)
+	python3 - root <<'PY' | while read -r f; do
+import os, struct, sys
+for d, _, names in os.walk(sys.argv[1]):
+    for n in names:
+        p = os.path.join(d, n)
+        if os.path.islink(p) or not os.path.isfile(p):
+            continue
+        with open(p, 'rb') as f:
+            h = f.read(4)
+        if len(h) == 4 and struct.unpack('<I', h)[0] == 0xfeedfacf:
+            print(p)
+PY
+		"$LDID" -e "$f" > "$ent" 2>/dev/null || : > "$ent"
+		if [ -s "$ent" ]; then "$LDID" -Cadhoc -S"$ent" "$f" >/dev/null 2>&1; else "$LDID" -Cadhoc -S "$f" >/dev/null 2>&1; fi || echo "build.sh: could not sign ad hoc: $f"
+	done
+	rm -f "$ent"
+else
+	echo "build.sh: no ldid: the small image is unsigned (launchd may refuse /hakios/sbin/init)"
 fi
 # the image: zlib where it saves room (a small file whole in its attribute, as Apple keeps them); fw/
 # as it is, which the kernel's drivers use where it lies in memory (bsd/dev/board/image.c)
