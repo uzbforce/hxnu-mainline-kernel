@@ -616,6 +616,14 @@ minisandbox_priv_grant(kauth_cred_t cred, int priv)
 	if (priv == PRIV_WORK_INTERVAL) {
 		return 0;
 	}
+	/*
+	 * hakios: older Darwin user space calls process_policy() to turn its
+	 * CPU monitor off without the newer entitlement.  Let it do that, so
+	 * a daemon does not retry forever after a refusal.
+	 */
+	if (priv == PRIV_PROC_CPUMON_OVERRIDE) {
+		return 0;
+	}
 	/* (the entitlements are the current process's: only for a question about its own credential) */
 	for (unsigned i = 0; minisandbox_by_entitlement && cred == kauth_cred_get() &&
 	    i < sizeof(minisandbox_privileges) / sizeof(minisandbox_privileges[0]); i++) {

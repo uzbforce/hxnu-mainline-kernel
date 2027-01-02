@@ -1486,6 +1486,58 @@ apfs_init(__unused struct vfsconf *vfsc)
 	return 0;
 }
 
+/*
+ * vfs.generic.apfs.edt_fstab: the fstab entries of iOS's device tree, which dyld's libignition
+ * (preboot stage) and Libinfo's getfsent() read. Two roles exist on a HakiOS boot: the system
+ * volume at /, and the boot volume which init's flash_root puts on /private/preboot. The
+ * caller steps through the buffer in entries of 0xec bytes and reads at most ten entries.
+ */
+struct apfs_edt_fstab {
+	char     fs_spec[32];
+	char     fs_file[64];
+	char     fs_vfstype[32];
+	char     fs_mntops[64];
+	char     fs_type[32];
+	int      fs_freq;
+	int      fs_passno;
+	uint32_t fs_role;
+};
+
+static int
+sysctl_edt_fstab SYSCTL_HANDLER_ARGS
+{
+#pragma unused(oidp, arg1, arg2)
+	struct apfs_edt_fstab table[2];
+	int n = 0;
+
+	if (req->newptr != USER_ADDR_NULL) {
+		return EPERM;
+	}
+	memset(table, 0, sizeof(table));
+
+	strlcpy(table[n].fs_spec, "/dev/ufs_dsu", sizeof(table[n].fs_spec));
+	strlcpy(table[n].fs_file, "/", sizeof(table[n].fs_file));
+	strlcpy(table[n].fs_vfstype, "apfs", sizeof(table[n].fs_vfstype));
+	strlcpy(table[n].fs_type, "apfs", sizeof(table[n].fs_type));
+	table[n].fs_role = APFS_VOL_ROLE_SYSTEM;
+	n++;
+
+	strlcpy(table[n].fs_spec, "root_device", sizeof(table[n].fs_spec));
+	strlcpy(table[n].fs_file, "/private/preboot", sizeof(table[n].fs_file));
+	strlcpy(table[n].fs_vfstype, "apfs", sizeof(table[n].fs_vfstype));
+	strlcpy(table[n].fs_type, "apfs", sizeof(table[n].fs_type));
+	table[n].fs_role = APFS_VOL_ROLE_PREBOOT;
+	n++;
+
+	return SYSCTL_OUT(req, table, (size_t)n * sizeof(table[0]));
+}
+
+SYSCTL_DECL(_vfs_generic);
+SYSCTL_EXTENSIBLE_NODE(_vfs_generic, OID_AUTO, apfs, CTLFLAG_RW | CTLFLAG_LOCKED, 0, "apfs hinge");
+SYSCTL_PROC(_vfs_generic_apfs, OID_AUTO, edt_fstab,
+    CTLTYPE_OPAQUE | CTLFLAG_RD | CTLFLAG_LOCKED, 0, 0,
+    sysctl_edt_fstab, "S,edt_fstab", "fstab entries of the device tree");
+
 struct vfsops apfs_vfsops = {
 	.vfs_mount = apfs_mount,
 	.vfs_unmount = apfs_unmount,

@@ -218,6 +218,13 @@ flash_root(const char *dev)
 
 			printf("  its image id: %s\n", first_line("/flash/System/Library/CoreServices/HakiosImageID", id, sizeof(id)) ? id : "none (older than image ids)");
 		}
+		/* the slot the boot volume is moved to, if the image has no directory for it */
+		if (stat("/flash/private/preboot", &fw_st) != 0) {
+			check(synthetic_dir("/flash/private/preboot"), "a synthetic /private/preboot on it, for the boot volume");
+		}
+		/* launchd_cache_loader needs a job cache at /System/Library/xpc/launchd.plist */
+		check(bind_dir(in_image("/xpc"), "/flash/System/Library/xpc"),
+		    "our launchd job cache, not Darwin's");
 		ok = sysctlbyname("kern.hakios_switch_root", NULL, NULL, "/flash private/preboot", 22) == 0;
 		if (!ok) {
 			printf("  switching the root: %s\n", strerror(errno));

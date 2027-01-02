@@ -12,6 +12,8 @@
 #include <sys/attr.h>
 #include <sys/dirent.h>
 #include <sys/errno.h>
+#include <sys/fsctl.h>
+#include <sys/ioccom.h>
 #include <sys/namei.h>
 #include <sys/stat.h>
 #include <sys/systm.h>
@@ -1023,6 +1025,26 @@ apfs_vnop_getxattr(struct vnop_getxattr_args *ap)
 	if (apfs_xattr_hidden(ap->a_name)) {
 		return ENOATTR;
 	}
+	/*
+	 * The stock launchd's dyld (libignition) reads this attribute on the cryptex graft
+	 * points to find the cryptex root directory on the preboot volume instead of the
+	 * cryptex1/current default. Our cryptex content is in the system volume itself,
+	 * not a disk image on preboot; give it the directory with the stub image files so
+	 * that it takes the rooted-cryptex path and does not try to load a trust cache.
+	 */
+	if (strcmp(ap->a_name, "com.apple.root.cryptex") == 0 && vnode_vtype(vp) == VDIR) {
+		static const char value[] = "cryptex1/current";
+		size_t whole = sizeof(value) - 1;
+
+		if (ap->a_uio == NULL) {
+			*ap->a_size = whole;
+			return 0;
+		}
+		if (uio_resid(ap->a_uio) < (user_ssize_t)whole) {
+			return ERANGE;
+		}
+		return uiomove((caddr_t)(uintptr_t)value, (int)whole, ap->a_uio);
+	}
 	apfs_lock(am);
 	error = apfs_xattr_lookup(&am->am_vol, an->an_id, ap->a_name, &xa);
 	apfs_unlock(am);
@@ -1199,13 +1221,57 @@ apfs_vnop_reclaim(struct vnop_reclaim_args *ap)
 }
 
 /*
- * No ioctl or fsctl means anything here.  ENOTTY is what callers take for "this filesystem
+ * APFS's "device node of a volume with this role" fsctl (APFSIOC_GET_DEV_BY_ROLE).
+ * Darwin 16.5's dyld (libignition, in its preboot stage before launchd's main) asks for the
+ * preboot volume with this before launchd starts. HakiOS's boot volume (flashboot.apfs, the
+ * old root) is put on /private/preboot by init's flash_root; its f_mntfromname is the device
+ * the preboot mount was made from, which is what libignition compares before mounting.
+ */
+struct apfs_dev_by_role_args {
+	uint8_t  version;
+	uint8_t  pad;
+	uint16_t role;
+	char     dev[256];
+};
+#define APFSIOC_GET_DEV_BY_ROLE _IOWR('J', 80, struct apfs_dev_by_role_args)
+
+/*
+ * No other ioctl or fsctl means anything here.  ENOTTY is what callers take for "this filesystem
  * does not have that"; the default, ENOTSUP, is not -- the Darwin dyld, probing the root
  * volume for APFS features, gives up on it.
  */
 static int
-apfs_vnop_ioctl(__unused struct vnop_ioctl_args *ap)
+apfs_vnop_ioctl(struct vnop_ioctl_args *ap)
 {
+	if (ap->a_command == FSIOC_GRAFT_FS) {
+		/*
+		 * graftdmg(2) sends this to the filesystem of the disk image to graft it.
+		 * Our APFS is read-only and the cryptex content is already in the system
+		 * volume, so accept the request: launchd's libignition then uses the
+		 * already-present content at /System/Cryptexes/OS and /App.
+		 */
+		return 0;
+	}
+	if (ap->a_command == APFSIOC_GET_DEV_BY_ROLE) {
+		struct apfs_dev_by_role_args *args = (struct apfs_dev_by_role_args *)(void *)ap->a_data;
+		vnode_t vp = NULLVP;
+		int error;
+
+		if (args->role != APFS_VOL_ROLE_PREBOOT) {
+			return ENOENT;
+		}
+		error = vnode_lookup("/private/preboot", 0, &vp, ap->a_context);
+		if (error) {
+			return error;
+		}
+		if (vnode_vtype(vp) != VDIR || vnode_mount(vp) == NULL) {
+			vnode_put(vp);
+			return ENOENT;
+		}
+		strlcpy(args->dev, vfs_statfs(vnode_mount(vp))->f_mntfromname, sizeof(args->dev));
+		vnode_put(vp);
+		return args->dev[0] != '\0' ? 0 : ENOENT;
+	}
 	return ENOTTY;
 }
 

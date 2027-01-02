@@ -1,0 +1,35 @@
+/*
+ * iOS 16.5 userland form of the task registered-ports routines.
+ *
+ * 16.5's libsyscall carries the registered ports in one out-of-line port
+ * array descriptor. Both routines use the same MIG message ids (3400
+ * subsystem: 3403 register, 3404 lookup) as task.defs' three-port form.
+ * The kernel MIG table answers those two ids with these stubs so that the
+ * old userland gets the old reply layout. Both translate to the three-port
+ * kernel RPCs (_kernelrpc_mach_ports_register3/lookup3).
+ */
+subsystem
+#if	KERNEL_SERVER || KOBJECT_SERVER
+	KernelServer
+#endif	/* KERNEL_SERVER || KOBJECT_SERVER */
+	  hosted_task_ios16 3400;
+
+#include <mach/std_types.defs>
+#include <mach/mach_types.defs>
+
+/* 3400 task_create, 3401 task_terminate, 3402 task_threads: task.defs' */
+skip;
+skip;
+skip;
+
+/* 3403 */
+routine	mach_ports_register(
+		target_task	: task_t;
+		init_port_set	: mach_port_array_t =
+					^array[] of mach_port_t);
+
+/* 3404 */
+routine	mach_ports_lookup(
+		target_task	: task_t;
+	out	init_port_set	: mach_port_array_t =
+					^array[] of mach_port_t);

@@ -155,7 +155,21 @@ diff --git a/osfmk/ipc/ipc_policy.c b/osfmk/ipc/ipc_policy.c
  #include <ipc/ipc_service_port.h>
  #include <ipc/port.h>
  
-@@ -2031,6 +2032,28 @@ ipc_sec_policy_configs_validate(void)
+@@ -612,6 +613,13 @@ ipc_validate_local_port(
+ 	}
+ 
+ 	if (policy_violation != IPC_SEC_POLICY_NONE) {
++		/*
++		 * hakios: ipc_legacy=1 disables the enforced IPC policies; let an older
++		 * Darwin user space send to service ports as it did on its own kernel.
++		 */
++		if (!ipc_sec_is_policy_enforced(policy_violation)) {
++			return MACH_MSG_SUCCESS;
++		}
+ 		ipc_triage_policy_violation_and_expect_deny(
+ 			policy_violation,
+ 			current_space(),
+@@ -2031,6 +2039,28 @@ ipc_sec_policy_configs_validate(void)
  STARTUP(TUNABLES, STARTUP_RANK_LAST, ipc_sec_policy_configs_validate);
  #endif /* DEVELOPMENT || DEBUG */
  
@@ -344,6 +358,138 @@ diff --git a/osfmk/kern/exception.c b/osfmk/kern/exception.c
  
  	exception_info_t info = {
  		/*
+diff --git a/osfmk/kern/ipc_kobject.c b/osfmk/kern/ipc_kobject.c
+--- a/osfmk/kern/ipc_kobject.c
++++ b/osfmk/kern/ipc_kobject.c
+@@ -88,6 +88,7 @@
+ #include <mach/processor_server.h>
+ #include <mach/processor_set_server.h>
+ #include <mach/task_server.h>
++#include <mach/hosted_task_ios16_server.h>
+ #include <mach/mach_voucher_server.h>
+ #ifdef VM32_SUPPORT
+ #include <mach/vm32_map_server.h>
+@@ -142,10 +143,6 @@
+ 
+ #include <security/mac_mach_internal.h>
+ 
+-extern char *proc_name_address(void *p);
+-struct proc;
+-extern int proc_pid(struct proc *p);
+-
+ typedef struct {
+ 	mach_msg_id_t num;
+ 	int kobjidx;
+@@ -264,6 +261,38 @@ mig_init(void)
+ 	/* 77417305: pad to allow for MIG routines removals/cleanups */
+ 	mach_kobj_count += 32;
+ 
++	/*
++	 * iOS 16.5 userland sends mach_ports_register/lookup (3403/3404)
++	 * with one OOL port-array descriptor; answer those two ids with the
++	 * old layout instead of task.defs' three-port form.
++	 */
++	{
++		const struct mig_kern_subsystem *ios16 =
++		    (const struct mig_kern_subsystem *)&hosted_task_ios16_subsystem;
++		int hj;
++		mach_msg_id_t hpos, hnentry;
++
++		for (hj = 0; hj < ios16->end - ios16->start; hj++) {
++			if (!ios16->kroutine[hj].kstub_routine) {
++				continue;
++			}
++			hnentry = hj + ios16->start;
++			for (hpos = 0; hpos < MAX_MIG_ENTRIES; hpos++) {
++				if (mig_buckets[hpos].num == hnentry) {
++					break;
++				}
++			}
++			if (hpos == MAX_MIG_ENTRIES) {
++				panic("hosted_task_ios16: mig id %d is not in the table", hnentry);
++			}
++			assert3u(ios16->kroutine[hj].reply_descr_count, <=,
++			    IPC_KOBJECT_RDESC_MAX);
++			mig_buckets[hpos].kroutine = ios16->kroutine[hj].kstub_routine;
++			mig_buckets[hpos].kreply_size = ios16->kroutine[hj].max_reply_msg;
++			mig_buckets[hpos].kreply_desc_cnt = ios16->kroutine[hj].reply_descr_count;
++		}
++	}
++
+ 	printf("mig_table_max_displ = %d mach_kobj_count = %d\n",
+ 	    mig_table_max_displ, mach_kobj_count);
+ }
+diff --git a/osfmk/kern/ipc_tt.c b/osfmk/kern/ipc_tt.c
+--- a/osfmk/kern/ipc_tt.c
++++ b/osfmk/kern/ipc_tt.c
+@@ -82,6 +82,7 @@
+ #include <mach/memory_object_types.h>
+ #include <mach/mach_traps.h>
+ #include <mach/task_server.h>
++#include <mach/hosted_task_ios16_server.h>
+ #include <mach/thread_act_server.h>
+ #include <mach/mach_host_server.h>
+ #include <mach/host_priv_server.h>
+@@ -2273,6 +2274,59 @@ _kernelrpc_mach_ports_lookup3(
+ 	return KERN_SUCCESS;
+ }
+ 
++/*
++ * iOS 16.5 userland sends mach_ports_register/lookup (MIG 3403/3404) with
++ * one out-of-line port-array descriptor. The MIG table answers those ids
++ * with hosted_task_ios16.defs' stubs; both translate to the three-port RPCs.
++ */
++kern_return_t
++mach_ports_register(task_t task, mach_port_array_t ports, mach_msg_type_number_t count)
++{
++	ipc_port_t names[TASK_PORT_REGISTER_MAX] = { 0 };
++	mach_msg_type_number_t i;
++	kern_return_t kr;
++
++	if (task != current_task() || count > TASK_PORT_REGISTER_MAX || (!ports && count)) {
++		return KERN_INVALID_ARGUMENT;
++	}
++	for (i = 0; i < count; i++) {
++		names[i] = ports[i].port;
++	}
++	kr = _kernelrpc_mach_ports_register3(task, names[0], names[1], names[2]);
++	if (kr == KERN_SUCCESS && ports) {
++		mach_port_array_free(ports, count);
++	}
++	return kr;
++}
++
++kern_return_t
++mach_ports_lookup(task_t task, mach_port_array_t *ports, mach_msg_type_number_t *count)
++{
++	mach_port_array_t result;
++	ipc_port_t names[3];
++	kern_return_t kr;
++	unsigned int i;
++
++	if (task != current_task()) {
++		return KERN_INVALID_ARGUMENT;
++	}
++	result = mach_port_array_alloc(TASK_PORT_REGISTER_MAX, Z_WAITOK | Z_ZERO);
++	if (!result) {
++		return KERN_RESOURCE_SHORTAGE;
++	}
++	kr = _kernelrpc_mach_ports_lookup3(task, &names[0], &names[1], &names[2]);
++	if (kr != KERN_SUCCESS) {
++		mach_port_array_free(result, TASK_PORT_REGISTER_MAX);
++		return kr;
++	}
++	for (i = 0; i < TASK_PORT_REGISTER_MAX; i++) {
++		result[i].port = names[i];
++	}
++	*ports = result;
++	*count = TASK_PORT_REGISTER_MAX;
++	return KERN_SUCCESS;
++}
++
+ static kern_return_t
+ task_conversion_eval_internal(
+ 	task_t             caller,
 diff --git a/osfmk/kern/recount.c b/osfmk/kern/recount.c
 --- a/osfmk/kern/recount.c
 +++ b/osfmk/kern/recount.c
@@ -619,3 +765,32 @@ diff --git a/osfmk/kern/work_interval.h b/osfmk/kern/work_interval.h
  extern kern_return_t
  kern_work_interval_set_workload_id(mach_port_name_t port_name,
      struct kern_work_interval_workload_id_args *workload_id_args);
+diff --git a/osfmk/mach/Makefile b/osfmk/mach/Makefile
+--- a/osfmk/mach/Makefile
++++ b/osfmk/mach/Makefile
+@@ -409,6 +409,7 @@ MIG_KSSRC = \
+ 	processor_server.c \
+ 	processor_set_server.c \
+ 	restartable_server.c \
++	hosted_task_ios16_server.c \
+ 	task_server.c \
+ 	thread_act_server.c \
+ 	upl_server.c \
+diff --git a/osfmk/mach/shared_region.h b/osfmk/mach/shared_region.h
+--- a/osfmk/mach/shared_region.h
++++ b/osfmk/mach/shared_region.h
+@@ -88,7 +88,13 @@
+ /* ARM64_TODO: move to higher memory */
+ #endif
+ #define SHARED_REGION_BASE_ARM64                0x180000000ULL
+-#define SHARED_REGION_SIZE_ARM64                0x180000000ULL
++/*
++ * hakios: 7 GiB and not 6. Darwin 27's dyld shared cache ends at 0x30794C000 and slides by up to 0x20000000
++ * (cache header: max slide 512 MiB): at most 0x32794C000, beyond 6 GiB from the base, and dyld's
++ * "syscall to map cache into shared region failed" (KERN_INVALID_ADDRESS) left nothing to run.
++ * A multiple of the 32 MiB a twig table nests on 16 KiB pages.
++ */
++#define SHARED_REGION_SIZE_ARM64                0x1C0000000ULL
+ #define SHARED_REGION_NESTING_BASE_ARM64        SHARED_REGION_BASE_ARM64
+ #define SHARED_REGION_NESTING_SIZE_ARM64        SHARED_REGION_SIZE_ARM64
+ #define SHARED_REGION_NESTING_MIN_ARM64         ?

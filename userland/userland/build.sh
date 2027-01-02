@@ -120,6 +120,7 @@ DARWIN_JOBS=${JOBS-"
 	com.apple.syslogd com.apple.distnoted.xpc.daemon com.apple.diagnosticd com.apple.fseventsd
 	com.apple.containermanagerd com.apple.containermanagerd.system com.apple.runningboardd
 	com.apple.backboardd com.apple.mobile.usermanagerd com.apple.mobilegestalt.xpc com.apple.lsd
+	com.apple.mobileactivationd
 	com.apple.powerd com.apple.analyticsd com.apple.logd_helper
 	com.apple.iconservices.iconservicesagent com.apple.pluginkit.pkd
 	com.apple.SpringBoard
@@ -240,6 +241,8 @@ if [ -d $DARWIN_FW/rootfs/usr/lib ]; then
 		$DYN -o obj/cpu_test src/cpu_test.c
 		$DYN -framework CoreFoundation -framework IOSurface -o obj/cow_test src/cow_test.c
 		$DYN -framework CoreFoundation -framework CoreGraphics -framework IOSurface -o obj/cg_test src/cg_test.c
+		# (the Metal component is not part of this tree; keep the rest buildable without it)
+		if [ -d ../../components/metal/src ]; then
 		# what Darwin here believes about Metal, and what CoreImage does without it (../../components/metal/src/metal_test.m);
 		# OpenGLES for the CIContext made over an EAGLContext, which is deprecated and the point
 		$DYN -fobjc-arc -Wno-deprecated-declarations -framework Foundation -framework CoreGraphics \
@@ -298,6 +301,7 @@ if [ -d $DARWIN_FW/rootfs/usr/lib ]; then
 		# CoreFoundation only -- a program that flips this switch must not itself ask Metal,
 		# whose conditions are asserts. It needs the kernel booted with metal=1.
 		$DYN -framework CoreFoundation -framework IOKit -o obj/metal_props ../../components/metal/src/metal_props.c
+		fi
 		# where every thread of a process that hangs is (src/stackof.c), with the entitlement task_for_pid wants
 		$DYN -o obj/stackof src/stackof.c
 		$DYN -o obj/shm_test src/shm_test.c
@@ -305,7 +309,7 @@ if [ -d $DARWIN_FW/rootfs/usr/lib ]; then
 		$DYN -o obj/vol_ls src/vol_ls.c
 		$DYN -framework CoreFoundation -framework CoreGraphics -framework ImageIO -o obj/snap_test src/snap_test.c
 		$DYN -framework CoreFoundation -framework CoreGraphics -framework CoreText -o obj/font_test src/font_test.c
-		$DYN -fobjc-arc -framework Foundation -framework SystemConfiguration -o obj/net_test src/net_test.m
+		$DYN -fobjc-arc -framework Foundation -framework SystemConfiguration -framework Network -o obj/net_test src/net_test.m
 		# (the account database answers only a client with the entitlements its own daemons hold: ../../components/apple-id/first-generation/store_test.m)
 		$DYN -fobjc-arc -framework Foundation -framework Accounts -o obj/store_test ../../components/apple-id/first-generation/store_test.m &&
 			{ ${LDID:-ldid} -S../../components/apple-id/first-generation/store_test.entitlements obj/store_test 2>/dev/null ||
@@ -330,8 +334,8 @@ if [ -d $DARWIN_FW/rootfs/usr/lib ]; then
 		$DYN -dynamiclib -install_name /hakios/lib/libhakios26.dylib -framework CoreFoundation -framework IOKit -framework IOSurface -lobjc \
 			-Wl,-U,_IOMobileFramebufferSwapBegin -Wl,-U,_IOMobileFramebufferSwapEnd -Wl,-U,_IOMobileFramebufferSwapSetLayer \
 			-Wl,-U,_IOMobileFramebufferSwapSetEventWait -Wl,-U,_IOMobileFramebufferSwapSetEventSignal \
-			-o obj/libhakios26.dylib src/inject26.c &&   # (the framework's five calls: dyld finds them in backboardd, which has it)
-			/usr/bin/codesign -f -s - obj/libhakios26.dylib   # Darwin 26's dyld: "missing code signature" otherwise
+			-o obj/libhakios26.dylib src/inject26.c   # (the framework's five calls: dyld finds them in backboardd, which has it)
+		[ -x /usr/bin/codesign ] && /usr/bin/codesign -f -s - obj/libhakios26.dylib || true   # Darwin 26's dyld: "missing code signature" otherwise
 		# ... the tweak loader of the package manager's prefix (../../components/tweaks/inject_tweaks.c): it goes into a
 		# program either as the one library the kernel inserts or opened by a library of ours
 		$DYN -dynamiclib -install_name /hakios/lib/libhakios-tweaks.dylib -framework CoreFoundation -lobjc \
@@ -361,8 +365,10 @@ if [ -d $DARWIN_FW/rootfs/usr/lib ]; then
 		# came out of that bundle (0x1811e0dac). The dylib above cannot serve as the
 		# executable: dyld uniques images by install_name, so a process that already has
 		# /hakios/lib/libhakios-metal.dylib would bind the bundle to it and fail that test.
-		$DYN -bundle -framework Foundation -framework IOKit -framework Metal -framework IOSurface -lobjc \
-			-o obj/HakiosMetal ../../components/metal/src/metal_driver.m src/drawable.m
+		if [ -d ../../components/metal/src ]; then
+			$DYN -bundle -framework Foundation -framework IOKit -framework Metal -framework IOSurface -lobjc \
+				-o obj/HakiosMetal ../../components/metal/src/metal_driver.m src/drawable.m
+		fi
 		if [ -n "$GL" ]; then
 			# the OpenGL ES library, and the table of functions that hands CoreAnimation's calls to it
 			# (Mesa says beside the library what it was built from: one from other patches is built again)

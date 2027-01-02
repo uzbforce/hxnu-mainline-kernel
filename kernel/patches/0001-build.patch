@@ -418,7 +418,15 @@ diff --git a/makedefs/MakeInc.top b/makedefs/MakeInc.top
 diff --git a/osfmk/conf/files b/osfmk/conf/files
 --- a/osfmk/conf/files
 +++ b/osfmk/conf/files
-@@ -407,3 +407,7 @@ osfmk/corecrypto/ccsha512_ltc_di.c	standard
+@@ -282,6 +282,7 @@ osfmk/voucher/ipc_pthread_priority.c	optional config_voucher_deprecated
+ ./mach/processor_server.c		standard
+ ./mach/processor_set_server.c		standard
+ ./mach/task_server.c			standard
++./mach/hosted_task_ios16_server.c	standard
+ ./mach/thread_act_server.c		standard
+ ./mach/vm32_map_server.c		standard
+ ./mach/mach_test_upcall_user.c		standard
+@@ -407,3 +408,7 @@ osfmk/corecrypto/ccsha512_ltc_di.c	standard
  
  osfmk/prng/prng_random.c	standard
  osfmk/prng/entropy.c   standard
