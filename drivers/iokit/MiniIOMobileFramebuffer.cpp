@@ -1067,10 +1067,20 @@ IOMobileFramebuffer::flipStart(void)
 	frame = ((size_t) fPanelHeight * fRowBytes + 0xfffff) & ~(size_t) 0xfffff;
 	count = (unsigned) (board->display.flip_region / frame);
 	count = count > FLIP_BUFFERS ? FLIP_BUFFERS : count;
-	if (count < 2) {
+	if (count < 1 || (count < 2 && !gScanout)) {
 		IOLog("MiniIOMobileFramebuffer: flipping: the reservation of %#x bytes holds %u frames of %zu: off\n", board->display.flip_region,
 		    count, frame);
 		return;
+	}
+	if (count < 2) {
+		/*
+		 * One frame in the reservation: the firmware's own. The window server's frames are shown where they are;
+		 * a buffer of this driver's (for a frame drawn here) is its own memory below 4 GB, tried below. If none
+		 * fits, the count is put back to one and those frames go into the firmware's buffer behind the readout.
+		 */
+		IOLog("MiniIOMobileFramebuffer: flipping: the reservation of %#x bytes holds %u frame of %zu: the window "
+		    "server's frames in place, other buffers below 4 GB\n", board->display.flip_region, count, frame);
+		count = FLIP_BUFFERS;
 	}
 	fPipeRegs = (volatile uint32_t *) mapPhysical(board->display.scanout_pipe, 0x1000, kIOMapInhibitCache);
 	fCtlRegs = (volatile uint32_t *) mapPhysical(board->display.ctl0, 0x1000, kIOMapInhibitCache);

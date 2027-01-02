@@ -4285,7 +4285,8 @@ display_probe(void)
 	announce("the display block's power switch and clocks, in its clock controller (NOT READ BEFORE)");
 	get(&dispcc, "mdss_mdp_cbcr", DISPCC_MDSS_MDP_CBCR);
 	get(&dispcc, "mdss_pclk0_cbcr", DISPCC_MDSS_PCLK0_CBCR);
-	if (!(get(&dispcc, "mdss_core_gdscr", DISPCC_MDSS_CORE_GDSCR) & GDSC_POWER_ON)) {
+	/* (0 on an SoC without a display GDSC in its clock controller, as SM6225: there is no switch to check) */
+	if (DISPCC_MDSS_CORE_GDSCR != 0 && !(get(&dispcc, "mdss_core_gdscr", DISPCC_MDSS_CORE_GDSCR) & GDSC_POWER_ON)) {
 		printf("adreno: 0: the display block is without power: nothing more is read\n");
 		goto out;
 	}
@@ -4467,8 +4468,8 @@ hakios_display_scan_start(void)
 			return false;
 		}
 	}
-	if (!(rd(dispcc.base + DISPCC_MDSS_CORE_GDSCR) & GDSC_POWER_ON)) {
-		return false;
+	if (DISPCC_MDSS_CORE_GDSCR != 0 && !(rd(dispcc.base + DISPCC_MDSS_CORE_GDSCR) & GDSC_POWER_ON)) {
+		return false;                   /* (no display GDSC on SM6225: its bus clock is the check) */
 	}
 	clock = rd(dispcc.base + DISPCC_MDSS_AHB_CBCR);
 	if (clock & CBCR_OFF) {
