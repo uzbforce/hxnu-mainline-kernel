@@ -3455,7 +3455,7 @@ static void gpu_block_stop(void);
  * next kernel's step 4 takes it down (stale_stop()). Boot-arg adreno_dirty=1 makes every ending
  * a panic's in this respect, to see that work.
  */
-void
+__attribute__((weak)) void
 hakios_gpu_stop(void)
 {
 	if (gpu_kept) {
@@ -3479,17 +3479,20 @@ hakios_gpu_stop(void)
 	}
 }
 
+extern bool hakios_adreno_a610_is_kept(void) __attribute__((weak));
+
 void
 hakios_adreno_stop(void)
 {
 	uint32_t dirty = 0;
+	bool kept = gpu_kept || (hakios_adreno_a610_is_kept != NULL && hakios_adreno_a610_is_kept());
 
-	if (gpu_kept && !(PE_parse_boot_argn("adreno_dirty", &dirty, sizeof(dirty)) && dirty)) {
+	if (kept && !(PE_parse_boot_argn("adreno_dirty", &dirty, sizeof(dirty)) && dirty)) {
 		HakiosGPUStop();
 	}
 }
 
-bool
+__attribute__((weak)) bool
 hakios_gpu_ready(void)
 {
 	return gpu_kept;
@@ -3513,7 +3516,7 @@ hakios_adreno_core_mhz(void)
 }
 
 /* The answers to msm's GET_PARAM (Linux's adreno_get_param for this GPU; the numbers are msm_drm.h's). */
-bool
+__attribute__((weak)) bool
 hakios_gpu_parameter(uint32_t which, uint64_t *value)
 {
 	if (gpu_profile == NULL) { return false; }
@@ -3572,7 +3575,7 @@ hakios_gpu_parameter(uint32_t which, uint64_t *value)
  * until hakios_gpu_address_free(): nothing moves a live buffer, which is what userspace is
  * promised when it asks MSM_INFO_GET_IOVA once and keeps the answer (as freedreno does).
  */
-uint64_t
+__attribute__((weak)) uint64_t
 hakios_gpu_address(uint64_t size)
 {
 	/*
@@ -3602,7 +3605,7 @@ hakios_gpu_address(uint64_t size)
 	return 0;
 }
 
-void
+__attribute__((weak)) void
 hakios_gpu_address_free(uint64_t address, uint64_t size)
 {
 	unsigned at;
@@ -3652,7 +3655,7 @@ hakios_gpu_address_free(uint64_t address, uint64_t size)
  * still be made is bounded by -- and `most` is the most holes there have ever been at once,
  * which is the distance to the one way this allocator fails: at 1024 it starts losing them.
  */
-void
+__attribute__((weak)) void
 hakios_gpu_space(uint64_t *used, uint32_t *live, uint64_t *largest, unsigned *holes, unsigned *most, uint64_t *lost,
     uint32_t *refused)
 {
@@ -3678,7 +3681,7 @@ hakios_gpu_space(uint64_t *used, uint32_t *live, uint64_t *largest, unsigned *ho
 extern boolean_t pmap_valid_page(ppnum_t pn);
 static unsigned gpu_unmanaged_said;
 
-bool
+__attribute__((weak)) bool
 hakios_gpu_map(uint64_t address, uint64_t phys, bool read_only)
 {
 	if (gpu_unmanaged_said < 8 && !pmap_valid_page((ppnum_t)(phys >> PAGE_SHIFT))) {
@@ -3689,13 +3692,13 @@ hakios_gpu_map(uint64_t address, uint64_t phys, bool read_only)
 	return space_map(&core_space, address, phys, PTE_CORE | (read_only ? PTE_READ_ONLY : 0));
 }
 
-void
+__attribute__((weak)) void
 hakios_gpu_mapped(void)
 {
 	space_commit(&core_space);
 }
 
-bool
+__attribute__((weak)) bool
 hakios_gpu_unmap(uint64_t address, uint64_t size)
 {
 	uint32_t context = smmu_context(&core_space);
@@ -3722,7 +3725,7 @@ hakios_gpu_unmap(uint64_t address, uint64_t size)
 }
 
 /* Memory that the 3D core and a program see without this processor's cache in between: out of that cache. */
-void
+__attribute__((weak)) void
 hakios_gpu_to_memory(void *start, uint64_t size)
 {
 	to_memory((vm_offset_t)start, size);
@@ -3771,7 +3774,7 @@ SYSCTL_PROC(_kern_hakios, OID_AUTO, gpu_memory, CTLTYPE_STRING | CTLFLAG_RD | CT
     "what each program of the GPU holds: its own buffers, the surfaces it draws into, what it keeps; and the surfaces");
 
 /* How far the 3D core has got. */
-bool
+__attribute__((weak)) bool
 hakios_gpu_done(uint32_t fence)
 {
 	volatile uint32_t *word = (volatile uint32_t *)(core_scratch.memory + GPU_FENCE_AT);
@@ -3780,7 +3783,7 @@ hakios_gpu_done(uint32_t fence)
 	return (int32_t)(*word - fence) >= 0;
 }
 
-uint32_t
+__attribute__((weak)) uint32_t
 hakios_gpu_last(void)
 {
 	return gpu_fence;
@@ -3838,7 +3841,7 @@ gpu_times(void)
  * How long the 3D core has worked since this was last asked, on how many submissions, and how
  * many of those took it under 0.1, 0.25, 0.5, 1, 2, 4 milliseconds and longer.
  */
-void
+__attribute__((weak)) void
 hakios_gpu_worked(uint64_t *microseconds, uint32_t *submissions, uint32_t by[7])
 {
 	gpu_times();
@@ -3900,7 +3903,7 @@ gx_on(const char *when)
  * Linux's a6xx_submit puts them in the ring. Returns the submission's number; 0: the ring is
  * full and the core is not reading it.
  */
-uint32_t
+__attribute__((weak)) uint32_t
 hakios_gpu_submit(const uint64_t *addresses, const uint32_t *words, uint32_t count)
 {
 	uint32_t wanted, room = 0;
@@ -3959,7 +3962,7 @@ hakios_gpu_submit(const uint64_t *addresses, const uint32_t *words, uint32_t cou
 }
 
 /* where the command processor is in its two levels of command buffers (the GPU's addresses; 0: in none) */
-void
+__attribute__((weak)) void
 hakios_gpu_ib(uint64_t ib[2])
 {
 	if (!gpu_kept || !gx_on("where the command processor is")) {
@@ -3971,7 +3974,7 @@ hakios_gpu_ib(uint64_t ib[2])
 }
 
 /* A submission does not come back: what the 3D core and its SMMU context say. */
-void
+__attribute__((weak)) void
 hakios_gpu_report(const char *why)
 {
 	uint32_t context = smmu_context(&core_space);
@@ -4051,7 +4054,7 @@ hakios_gpu_report(const char *why)
  * register bus's clock (some 28 ms each) and leave `quiet` false, so the recovery says every
  * register it writes. Once per hang, that is evidence rather than noise.
  */
-bool
+__attribute__((weak)) bool
 hakios_gpu_recover(void)
 {
 	uint32_t fence_status;
